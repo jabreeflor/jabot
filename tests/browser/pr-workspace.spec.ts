@@ -92,20 +92,26 @@ test.describe("PR workspace", () => {
 
     await expect(page.getByText("Migrate auth to sessions")).toBeVisible();
     await page.getByLabel("Search pull requests").fill("toolchain");
-    await expect(page.getByText("No pull requests here.")).toBeVisible();
+    await expect(
+      page.getByText("No pull requests match these filters"),
+    ).toBeVisible();
     await page.getByLabel("Search pull requests").fill("auth");
     await expect(page.getByText("Migrate auth to sessions")).toBeVisible();
 
-    await page.getByRole("tab", { name: /Drafts/ }).click();
-    await expect(page.getByText("No pull requests here.")).toBeVisible();
-    await page.getByRole("tab", { name: /Open/ }).click();
+    await page.getByRole("tab", { name: /^Draft/ }).click();
+    await expect(
+      page.getByText("No pull requests match these filters"),
+    ).toBeVisible();
+    await page.getByRole("tab", { name: /^Open/ }).click();
     await expect(page.getByText("Migrate auth to sessions")).toBeVisible();
 
-    await page.getByRole("button", { name: "Open pull request →" }).click();
+    await page
+      .getByRole("button", { name: "Migrate auth to sessions" })
+      .click();
     await expect(
       page.getByRole("heading", { name: /Migrate auth to sessions/ }),
     ).toBeVisible();
-    await page.getByRole("button", { name: "Open coding session →" }).click();
+    await page.getByRole("button", { name: /Open coding session/ }).click();
     await expect(
       page.getByRole("heading", { name: "Auth migration" }),
     ).toBeVisible();
