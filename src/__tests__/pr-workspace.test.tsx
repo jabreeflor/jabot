@@ -286,7 +286,7 @@ describe("PR workspace", () => {
         await vi.advanceTimersByTimeAsync(PR_DETAIL_REFRESH_MS);
       });
       expect(screen.getAllByLabelText("Viewed")[0]).toBeChecked();
-      fireEvent.click(screen.getByRole("tab", { name: /Conversation/ }));
+      fireEvent.click(screen.getByRole("tab", { name: /Overview/ }));
       expect(screen.getByText("New comment from teammate")).toBeInTheDocument();
       expect(screen.getByLabelText(/Comment or review/)).toHaveValue(
         "Keep this feedback",
@@ -311,7 +311,7 @@ describe("PR workspace", () => {
         await Promise.resolve();
       });
       expect(screen.getAllByLabelText("Viewed")[0]).not.toBeChecked();
-      fireEvent.click(screen.getByRole("tab", { name: /Conversation/ }));
+      fireEvent.click(screen.getByRole("tab", { name: /Overview/ }));
       expect(screen.getByLabelText(/Comment or review/)).toHaveValue(
         "Keep this feedback",
       );

@@ -125,7 +125,7 @@ test.describe("stable states @visual", () => {
         await expect(opened.page.getByText("Permission")).toBeVisible();
         const allow = opened.page.getByRole("button", { name: "Allow" });
         if (!(await allow.isVisible())) {
-          await opened.page.getByRole("button", { name: /Run ls/ }).click();
+          await opened.page.getByRole("button", { name: /^Run ls/ }).click();
         }
         await expect(allow).toBeVisible();
         await shot(opened.page, `inbox-permission-${theme}-desktop`);
