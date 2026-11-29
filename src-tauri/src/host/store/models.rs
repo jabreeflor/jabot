@@ -720,3 +720,53 @@ pub struct ThreadBranchRow {
     pub branch_thread_id: String,
     pub created_at: String,
 }
+
+/// One in-app Kanban Board card (JAB-015).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardCardRow {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub status: String,
+    pub category: String,
+    pub priority: String,
+    pub linked_thread_id: Option<String>,
+    pub linked_pr_id: Option<String>,
+    pub linked_pr_label: Option<String>,
+    pub linked_pr_url: Option<String>,
+    pub sort_order: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct NewBoardCard {
+    pub title: String,
+    pub description: String,
+    pub status: Option<String>,
+    pub category: Option<String>,
+    pub priority: Option<String>,
+    pub linked_thread_id: Option<String>,
+    pub linked_pr_id: Option<String>,
+    pub linked_pr_label: Option<String>,
+    pub linked_pr_url: Option<String>,
+    pub sort_order: Option<i64>,
+}
+
+/// Optional fields leave existing values intact; nested `Some(None)` explicitly clears a link.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardCardPatch {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub status: Option<String>,
+    pub category: Option<String>,
+    pub priority: Option<String>,
+    pub linked_thread_id: Option<Option<String>>,
+    pub linked_pr_id: Option<Option<String>>,
+    pub linked_pr_label: Option<Option<String>>,
+    pub linked_pr_url: Option<Option<String>>,
+    pub sort_order: Option<i64>,
+}

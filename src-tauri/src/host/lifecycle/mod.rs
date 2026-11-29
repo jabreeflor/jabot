@@ -519,15 +519,89 @@ impl HostSession {
                 acp_state: self.acp_state(&row.id).as_str().to_string(),
             });
         }
-        let unread = self
-            .store_or_err()?
-            .count_unread_inbox(None)
-            .map_err(store_error)?;
+        let store = self.store_or_err()?;
+        let unread = store.count_unread_inbox(None).map_err(store_error)?;
+        let read_ids = store.list_notification_reads().map_err(store_error)?;
         Ok(InboxListResult {
             events,
             sleeping,
             unread,
+            read_ids,
         })
+    }
+
+    /// Mark one Inbox event, one or more stable notification IDs, or all unread
+    /// notifications read (JAB-012).
+    pub fn inbox_mark_read(
+        &mut self,
+        params: super::protocol::methods::InboxMarkReadParams,
+    ) -> Result<super::protocol::methods::InboxMarkReadResult, RpcError> {
+        let store = self.store_or_err()?;
+        let mark_all = params.all.unwrap_or(false);
+        let has_notif_id = params.notification_id.is_some();
+        let has_notif_ids = params
+            .notification_ids
+            .as_ref()
+            .is_some_and(|ids| !ids.is_empty());
+        let has_event_id = params.event_id.is_some();
+
+        if !mark_all && !has_notif_id && !has_notif_ids && !has_event_id {
+            return Err(RpcError::InvalidParams(
+                "either eventId, notificationId, notificationIds, or all: true is required"
+                    .to_string(),
+            ));
+        }
+
+        // Validate every supplied ID up front so a rejected request writes zero rows.
+        let mut seen = std::collections::BTreeSet::new();
+        let mut notification_ids: Vec<&str> = Vec::new();
+        if let Some(id) = params.notification_id.as_deref() {
+            let trimmed = id.trim();
+            if trimmed.is_empty() {
+                return Err(RpcError::InvalidParams(
+                    "notificationId must not be empty".to_string(),
+                ));
+            }
+            if seen.insert(trimmed) {
+                notification_ids.push(trimmed);
+            }
+        }
+        if let Some(ids) = params.notification_ids.as_deref() {
+            for id in ids {
+                let trimmed = id.trim();
+                if trimmed.is_empty() {
+                    return Err(RpcError::InvalidParams(
+                        "notificationIds must not contain empty values".to_string(),
+                    ));
+                }
+                if seen.insert(trimmed) {
+                    notification_ids.push(trimmed);
+                }
+            }
+        }
+        let event_id = match params.event_id.as_deref() {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(RpcError::InvalidParams(
+                        "eventId must not be empty".to_string(),
+                    ));
+                }
+                if !mark_all && seen.insert(trimmed) {
+                    Some(trimmed)
+                } else {
+                    None
+                }
+            }
+            None => None,
+        };
+
+        let updated = store
+            .mark_inbox_reads_batch(mark_all, &notification_ids, event_id)
+            .map_err(store_error)?;
+
+        let unread = store.count_unread_inbox(None).map_err(store_error)?;
+        Ok(super::protocol::methods::InboxMarkReadResult { updated, unread })
     }
 
     // ---- supervisor hooks, driven by the ACP layer (#10) ---------------
@@ -1856,5 +1930,137 @@ mod tests {
             session.harness_default("codex").unwrap().effort.as_deref(),
             Some("high")
         );
+    }
+
+    #[test]
+    fn inbox_mark_read_reports_actual_updates_and_persists_notification_ids() {
+        let (mut session, _dir) = session();
+        open(&mut session, "t-read-count");
+        let store = session.store_or_err().unwrap();
+        let ev = store
+            .insert_inbox_event(
+                "t-read-count",
+                None,
+                "done",
+                "Job finished",
+                "All tests green",
+                None,
+            )
+            .unwrap();
+
+        // Missing event returns updated: 0 (not 1).
+        let missing = session
+            .inbox_mark_read(super::super::protocol::methods::InboxMarkReadParams {
+                event_id: Some("does-not-exist".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(missing.updated, 0);
+
+        // Unread event returns updated: 1, second mark returns updated: 0.
+        let first = session
+            .inbox_mark_read(super::super::protocol::methods::InboxMarkReadParams {
+                event_id: Some(ev.id.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(first.updated, 1);
+        let second = session
+            .inbox_mark_read(super::super::protocol::methods::InboxMarkReadParams {
+                event_id: Some(ev.id.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(second.updated, 0);
+
+        // Synthesized schedule/PR/ask notification IDs persist across inbox/list.
+        let sched_first = session
+            .inbox_mark_read(super::super::protocol::methods::InboxMarkReadParams {
+                notification_id: Some("schedule:s1:f1".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(sched_first.updated, 1);
+        let sched_again = session
+            .inbox_mark_read(super::super::protocol::methods::InboxMarkReadParams {
+                notification_id: Some("schedule:s1:f1".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(sched_again.updated, 0);
+
+        // Bulk mark all + extra notification IDs.
+        let ev2 = session
+            .store_or_err()
+            .unwrap()
+            .insert_inbox_event("t-read-count", None, "done", "Second job", "Done", None)
+            .unwrap();
+        let bulk = session
+            .inbox_mark_read(super::super::protocol::methods::InboxMarkReadParams {
+                all: Some(true),
+                notification_ids: Some(vec![
+                    "schedule:s1:f1".into(),
+                    "pr:pr-23".into(),
+                    "req-perm-1".into(),
+                ]),
+                ..Default::default()
+            })
+            .unwrap();
+        // 1 unread inbox_event + 2 new synthesized IDs (schedule:s1:f1 already read).
+        assert_eq!(bulk.updated, 3);
+        let _ = ev2;
+
+        let listed = session.inbox_list(InboxListParams::default()).unwrap();
+        assert!(listed.read_ids.contains(&"schedule:s1:f1".to_string()));
+        assert!(listed.read_ids.contains(&"pr:pr-23".to_string()));
+        assert!(listed.read_ids.contains(&"req-perm-1".to_string()));
+        assert!(listed.events.iter().all(|e| e.read_at.is_some()));
+    }
+
+    #[test]
+    fn inbox_mark_read_rejects_invalid_batch_atomically_without_partial_writes() {
+        let (mut session, _dir) = session();
+        open(&mut session, "t-atomic-read");
+        let ev = session
+            .store_or_err()
+            .unwrap()
+            .insert_inbox_event("t-atomic-read", None, "pr", "PR #99 opened", "Open", None)
+            .unwrap();
+
+        // A valid ID followed by a blank ID must reject the entire request and
+        // persist zero notification_reads or inbox_events updates.
+        let err = session
+            .inbox_mark_read(super::super::protocol::methods::InboxMarkReadParams {
+                all: Some(true),
+                notification_id: Some("schedule:s-atomic:f0".into()),
+                notification_ids: Some(vec![
+                    "schedule:s-atomic:f1".into(),
+                    ev.id.clone(),
+                    "   ".into(),
+                ]),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(matches!(err, RpcError::InvalidParams(_)), "{err:?}");
+
+        // A valid notificationId paired with a blank eventId also writes nothing.
+        let err2 = session
+            .inbox_mark_read(super::super::protocol::methods::InboxMarkReadParams {
+                notification_id: Some("schedule:s-atomic:f2".into()),
+                event_id: Some(" ".into()),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(matches!(err2, RpcError::InvalidParams(_)), "{err2:?}");
+
+        let listed = session.inbox_list(InboxListParams::default()).unwrap();
+        assert!(
+            listed.read_ids.is_empty(),
+            "rejected batches must not persist any read IDs: {:?}",
+            listed.read_ids
+        );
+        assert_eq!(listed.unread, 1);
+        assert_eq!(listed.events.len(), 1);
+        assert!(listed.events.iter().all(|e| e.read_at.is_none()));
     }
 }

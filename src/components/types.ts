@@ -393,6 +393,14 @@ export interface InboxCard {
   title: string;
   summary: string;
   createdAt: string;
+  /** ISO-8601 when marked read; null/undefined means unread. */
+  readAt?: string | null;
+  /** Associated host run ID when backed by a run (e.g. schedule fire). */
+  runId?: string;
+  /** Structured host payload metadata (schedule fire/PR event subtype, etc.). */
+  payload?: Record<string, unknown>;
+  /** Underlying `inbox_events` IDs collapsed into this card (e.g. by a live ask). */
+  backingEventIds?: readonly string[];
   source: CardSource;
   detail?: InboxDetail;
 }
@@ -431,6 +439,19 @@ export interface PullRequest {
   /** Why the human should care — merged by you, waiting on a session, … */
   summary?: string;
   detail?: PrDetail;
+  /** GitHub's review decision, when the repository asks for one. */
+  reviewState?: "approved" | "changes_requested" | "review_required";
+  /** Who wrote it, when that is known without a detail read. */
+  author?: string;
+  /** Came back from `pr/mine`: the signed-in user wrote it. */
+  mine?: boolean;
+  /** The session that opened it, by name, so a row can say which one. */
+  threadTitle?: string;
+  /** Whether that session still exists. The host keeps a deleted session's
+      `threadId` on the linkage row, so the id alone does not mean there is a
+      thread to open — read it through `openableThread`. Absent means the
+      host did not say, which is treated as available. */
+  sessionAvailable?: boolean;
 }
 
 export interface PrDetail {
@@ -494,6 +515,41 @@ export interface NewChatDraft {
   permissionMode?: string;
 }
 
+/** Explicit kanban column status for an in-app Board card (JAB-015). */
+export type BoardStatus =
+  "backlog" | "ready" | "in_progress" | "in_review" | "done";
+
+export type BoardPriority = "P1" | "P2" | "P3";
+
+/** One task card on the in-app Kanban Board (JAB-015). */
+export interface BoardCard {
+  id: string;
+  title: string;
+  description: string;
+  status: BoardStatus;
+  category: string;
+  priority: BoardPriority;
+  linkedThreadId?: string;
+  linkedPrId?: string;
+  linkedPrLabel?: string;
+  linkedPrUrl?: string;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BoardCardDraft {
+  title: string;
+  description: string;
+  status: BoardStatus;
+  category: string;
+  priority: BoardPriority;
+  linkedThreadId?: string | null;
+  linkedPrId?: string | null;
+  linkedPrLabel?: string | null;
+  linkedPrUrl?: string | null;
+}
+
 /**
  * What the main pane is showing. Navigation state, not host data — but it is
  * the sidebar's prop, so it lives with the other contracts.
@@ -502,8 +558,8 @@ export type Selection =
   | { view: "bot"; botId: string }
   | { view: "thread"; threadId: string }
   | { view: "new-chat"; folderId: string | null }
-  | { view: "crew" }
+  | { view: "board" }
   | { view: "inbox" }
-  | { view: "prs" }
+  | { view: "prs"; prId?: string }
   | { view: "schedules" }
   | { view: "settings" };

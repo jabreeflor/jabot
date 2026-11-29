@@ -67,6 +67,10 @@ describe("PR view speed", () => {
     expect(
       screen.getByRole("tab", { name: /Files changed/ }),
     ).toBeInTheDocument();
+    // Let the silent background revalidation land inside act.
+    await waitFor(() =>
+      expect(host.pullRequestDetail).toHaveBeenCalledTimes(2),
+    );
     await act(async () => {});
   });
 
@@ -80,9 +84,9 @@ describe("PR view speed", () => {
         onOpenThread={vi.fn()}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: /Open pull request/ }));
+    fireEvent.click(screen.getByRole("button", { name: workspacePr.title }));
     fireEvent.click(
-      await screen.findByRole("button", { name: "← Pull requests" }),
+      await screen.findByRole("button", { name: "Pull requests" }),
     );
     expect(onRefresh).not.toHaveBeenCalled();
   });

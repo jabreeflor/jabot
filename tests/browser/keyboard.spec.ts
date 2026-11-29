@@ -48,7 +48,7 @@ test.describe("keyboard and focus @keyboard @smoke", () => {
         if (name) seen.add(name);
       }
       expect([...seen].join(" | ")).toMatch(/New chat/);
-      expect([...seen].some((name) => /Inbox/.test(name))).toBeTruthy();
+      expect([...seen].some((name) => /Notifications/.test(name))).toBeTruthy();
       expect([...seen].some((name) => /Settings/.test(name))).toBeTruthy();
 
       const settings = settingsButton(opened.page);
@@ -80,16 +80,9 @@ test.describe("keyboard and focus @keyboard @smoke", () => {
   }) => {
     const opened = await openApp(browser, app);
     try {
-      await opened.page
-        .getByRole("button", { name: "Crew", exact: true })
-        .click();
-      await expect(
-        opened.page.getByRole("heading", { name: "Your crew" }),
-      ).toBeVisible();
-      const opener = opened.page
-        .locator(".crew-card")
-        .first()
-        .getByRole("button", { name: "Edit" });
+      const opener = opened.page.getByRole("button", {
+        name: "Customize Chief",
+      });
       await expect(opener).toBeVisible();
       await opener.focus();
       await opener.click();
@@ -134,6 +127,39 @@ test.describe("keyboard and focus @keyboard @smoke", () => {
       await opened.page.keyboard.press("Escape");
       await expect(listbox).toHaveCount(0);
       await expect(trigger).toBeFocused();
+    } finally {
+      await opened.close();
+    }
+  });
+
+  test("Board restores focus and scrolls into view after keyboard column move at 900x600", async ({
+    app,
+    browser,
+  }) => {
+    const opened = await openApp(browser, app, { windowSize: "minimum" });
+    try {
+      const page = opened.page;
+      await page.getByRole("button", { name: /^Board/ }).click();
+      await expect(page.getByRole("heading", { name: "Board" })).toBeVisible();
+
+      await page.getByRole("button", { name: "New card" }).click();
+      await page.getByLabel("Title").fill("Keyboard focus card");
+      await page.getByRole("button", { name: "Create card" }).click();
+
+      const select = page.getByLabel("Status for Keyboard focus card");
+      await expect(select).toBeVisible();
+      await select.focus();
+      await expect(select).toBeFocused();
+
+      // Move card across the horizontally scrolling board via keyboard/select
+      // to Done and verify focus stays on the moved control (never body) and
+      // the control is scrolled into the 900x600 viewport.
+      await select.selectOption("done");
+
+      const doneCol = page.getByRole("region", { name: "Done column" });
+      const movedSelect = doneCol.getByLabel("Status for Keyboard focus card");
+      await expect(movedSelect).toBeFocused();
+      await expect(movedSelect).toBeInViewport();
     } finally {
       await opened.close();
     }

@@ -3,6 +3,7 @@
 //! The renderer never opens this file. The host process is the only writer
 //! (`docs/research/data-and-persistence/store.md`).
 
+mod board;
 mod branch;
 mod catalog;
 mod draft;
@@ -854,7 +855,7 @@ impl Store {
         overlay::count_unread_inbox_by_bot(&self.conn)
     }
 
-    pub fn mark_inbox_event_read(&self, id: &str) -> Result<(), StoreError> {
+    pub fn mark_inbox_event_read(&self, id: &str) -> Result<usize, StoreError> {
         overlay::mark_inbox_event_read(&self.conn, id)
     }
 
@@ -864,6 +865,52 @@ impl Store {
 
     pub fn mark_inbox_read(&self, thread_id: &str) -> Result<usize, StoreError> {
         overlay::mark_inbox_read(&self.conn, thread_id)
+    }
+
+    pub fn mark_all_inbox_read(&self) -> Result<usize, StoreError> {
+        overlay::mark_all_inbox_read(&self.conn)
+    }
+
+    pub fn mark_notification_read(&self, id: &str) -> Result<usize, StoreError> {
+        overlay::mark_notification_read(&self.conn, id)
+    }
+
+    pub fn list_notification_reads(&self) -> Result<Vec<String>, StoreError> {
+        overlay::list_notification_reads(&self.conn)
+    }
+
+    pub fn mark_inbox_reads_batch(
+        &self,
+        mark_all: bool,
+        notification_ids: &[&str],
+        event_id: Option<&str>,
+    ) -> Result<usize, StoreError> {
+        overlay::mark_inbox_reads_batch(&self.conn, mark_all, notification_ids, event_id)
+    }
+
+    pub fn list_board_cards(&self) -> Result<Vec<BoardCardRow>, StoreError> {
+        board::list_board_cards(&self.conn)
+    }
+
+    #[allow(dead_code)]
+    pub fn get_board_card(&self, id: &str) -> Result<Option<BoardCardRow>, StoreError> {
+        board::get_board_card(&self.conn, id)
+    }
+
+    pub fn insert_board_card(&self, new: &NewBoardCard) -> Result<BoardCardRow, StoreError> {
+        board::insert_board_card(&self.conn, new)
+    }
+
+    pub fn update_board_card(
+        &self,
+        id: &str,
+        patch: &BoardCardPatch,
+    ) -> Result<BoardCardRow, StoreError> {
+        board::update_board_card(&self.conn, id, patch)
+    }
+
+    pub fn delete_board_card(&self, id: &str) -> Result<usize, StoreError> {
+        board::delete_board_card(&self.conn, id)
     }
 
     #[allow(clippy::too_many_arguments)]

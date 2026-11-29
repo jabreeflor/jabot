@@ -454,62 +454,42 @@ describe("App, once the host has answered with a crew", () => {
     });
   });
 
-  async function openCrew() {
+  async function openApp() {
     render(<App />);
     await screen.findByRole("button", { name: "Settings" });
-    await userEvent.click(screen.getByRole("button", { name: /Crew/ }));
-    return screen.findByRole("heading", { level: 1, name: "Your crew" });
   }
 
-  /** The crew grid, not the sidebar strip: a bot's name is on screen twice,
-      once as a card and once as a face in the rail. */
-  function grid(): HTMLElement {
-    const element = document.querySelector(".crew-grid");
-    if (!element) throw new Error("the crew grid is not rendered");
-    return element as HTMLElement;
+  async function openBotEditor(name: string) {
+    await openApp();
+    const row = await screen.findByRole("button", {
+      name: new RegExp(`^${name}`),
+    });
+    await userEvent.click(row);
+    await userEvent.click(
+      await screen.findByRole("button", { name: `Customize ${name}` }),
+    );
   }
 
-  function card(name: string): HTMLElement {
-    const element = within(grid())
-      .getByText(name, { selector: ".nm" })
-      .closest(".crew-card");
-    if (!element) throw new Error(`no crew card for ${name}`);
-    return element as HTMLElement;
-  }
+  it("draws the host's crew in the sidebar instead of the fixtures", async () => {
+    await openApp();
 
-  it("draws the host's crew instead of the fixtures", async () => {
-    await openCrew();
-
-    await waitFor(() => expect(card("Writer")).toBeInTheDocument());
-    // The five fixture workers are gone the moment the host has an answer.
-    expect(within(grid()).queryByText("Inbox Mgr")).not.toBeInTheDocument();
-    expect(
-      within(card("Chief")).getByText("Chief", { selector: ".chief-badge" }),
-    ).toBeInTheDocument();
-    // Chief's host tools are named, not printed as ids.
-    expect(within(card("Chief")).getByText("Handoff")).toBeInTheDocument();
-    expect(
-      within(card("Chief")).queryByText("handoff_to_bot"),
-    ).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: /^Writer/ }),
+      ).toBeInTheDocument(),
+    );
+    expect(screen.queryByRole("button", { name: "Crew" })).toBeNull();
+    expect(screen.queryByText("Inbox Mgr")).not.toBeInTheDocument();
   });
 
-  /**
-   * The dot, end to end from the host's count (#22, #24).
-   *
-   * `botRow` turning a number into a boolean is only half of it: nothing drew
-   * a dot before because `crew/list` had no count to turn, so the case worth
-   * pinning is the whole trip — the host says 2, the grid lights that blob and
-   * only that blob.
-   */
   it("lights the blob of a bot with cards waiting, and no other", async () => {
     crew = [CHIEF, bot({ unread: 2 })];
-    await openCrew();
+    await openApp();
 
-    await waitFor(() => expect(card("Writer")).toBeInTheDocument());
-    expect(
-      within(card("Writer")).getByTestId("unread-dot"),
-    ).toBeInTheDocument();
-    expect(within(card("Chief")).queryByTestId("unread-dot")).toBeNull();
+    const writer = await screen.findByRole("button", { name: /^Writer/ });
+    expect(within(writer).getByTestId("unread-dot")).toBeInTheDocument();
+    const chief = screen.getByRole("button", { name: /^Chief/ });
+    expect(within(chief).queryByTestId("unread-dot")).toBeNull();
   });
 
   /**
@@ -553,8 +533,8 @@ describe("App, once the host has answered with a crew", () => {
       that streamed a sentence a word at a time in the corner of your eye
       would be worse than one that arrives finished. */
   it("does not re-list on the chunks a turn is made of", async () => {
-    await openCrew();
-    await waitFor(() => expect(card("Writer")).toBeInTheDocument());
+    await openApp();
+    await screen.findByRole("button", { name: /^Writer/ });
     const listings = listCrew.mock.calls.length;
 
     for (const text of ["Half", " a", " sentence."]) {
@@ -578,60 +558,29 @@ describe("App, once the host has answered with a crew", () => {
   });
 
   it("offers the host's harnesses in the editor, not the compiled-in three", async () => {
-    await openCrew();
-    await waitFor(() => expect(card("Writer")).toBeInTheDocument());
+    await openBotEditor("Writer");
 
-    await userEvent.click(
-      within(card("Writer")).getByRole("button", { name: "Edit" }),
-    );
-
-    // A preset the mock host list never had: proof the picker is live (#13).
     expect(screen.getByRole("button", { name: /Hermes/ })).toBeInTheDocument();
-    // And the chip's tooltip is the host's own sentence about the grant (#18).
     expect(screen.getByRole("button", { name: "Gmail" })).toHaveAttribute(
       "title",
       "Gmail — Connected as jabree@example.com",
     );
   });
 
-  /**
-   * The half of `tools/connect` that was never built (#18).
-   *
-   * The host has published `authorizeUrl` onto every card of a live flow since
-   * #18, and `FlowState::AwaitingUser` says in so many words "the URL is the
-   * one the UI opens" — and no UI opened it. `connectTool` and `disconnectTool`
-   * had no callers outside the client, `toolOption` threw `authorizeUrl` away,
-   * and `useCrew` fetched the tool list exactly once. So a chip could say
-   * `needs_auth` forever.
-   */
   it("starts the provider grant from the chip's own row", async () => {
-    await openCrew();
-    await waitFor(() => expect(card("Writer")).toBeInTheDocument());
-    await userEvent.click(
-      within(card("Writer")).getByRole("button", { name: "Edit" }),
-    );
+    await openBotEditor("Writer");
 
-    // Notion is `needs_auth`, so the row offers the one thing that helps.
     await userEvent.click(
       screen.getByRole("button", { name: "Connect Notion" }),
     );
 
     expect(connectTool).toHaveBeenCalledWith({ toolId: "notion" });
-    // And the chip itself still toggles the allowlist: signing this Mac into
-    // Notion and letting *this bot* use it are two different facts, and one
-    // control doing both would be the bug this split exists to prevent.
     expect(connectTool).toHaveBeenCalledTimes(1);
   });
 
   it("offers Disconnect where there is a grant to drop", async () => {
-    await openCrew();
-    await waitFor(() => expect(card("Writer")).toBeInTheDocument());
-    await userEvent.click(
-      within(card("Writer")).getByRole("button", { name: "Edit" }),
-    );
+    await openBotEditor("Writer");
 
-    // Gmail is connected, so the useful action is the other one — and the
-    // button names the *provider grant*, which is what is actually dropped.
     expect(
       screen.queryByRole("button", { name: "Connect Google" }),
     ).not.toBeInTheDocument();
@@ -641,19 +590,10 @@ describe("App, once the host has answered with a crew", () => {
     expect(disconnectTool).toHaveBeenCalledWith({ toolId: "gmail" });
   });
 
-  /**
-   * The consent screen, and the reason the URL had to survive `toolOption`.
-   * A browser tab is easy to lose; a user who closed it would otherwise be
-   * left watching a dot with nothing to press.
-   */
   it("opens the authorize URL the host published", async () => {
     const open = vi.spyOn(window, "open").mockReturnValue(null);
     toolAnswer = connectingTools();
-    await openCrew();
-    await waitFor(() => expect(card("Writer")).toBeInTheDocument());
-    await userEvent.click(
-      within(card("Writer")).getByRole("button", { name: "Edit" }),
-    );
+    await openBotEditor("Writer");
 
     await userEvent.click(
       await screen.findByRole("button", { name: "Open sign-in" }),
@@ -667,27 +607,13 @@ describe("App, once the host has answered with a crew", () => {
     open.mockRestore();
   });
 
-  /**
-   * The substitute for a notification, and the thing that actually commits the
-   * grant. #18 settled that there is none — every host → client notification
-   * carries a `threadId` envelope and a connection belongs to no thread — so
-   * the client polls, and the host runs `drain_connect_flows()` only when
-   * something asks it for the tool list. Without this poll, a user who
-   * consented in their browser would sit in front of `connecting` forever.
-   */
   it("polls while a flow is waiting, and stops once it settles", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       toolAnswer = connectingTools();
-      await openCrew();
-      await waitFor(() => expect(card("Writer")).toBeInTheDocument());
-      await userEvent.click(
-        within(card("Writer")).getByRole("button", { name: "Edit" }),
-      );
+      await openBotEditor("Writer");
       await screen.findByRole("button", { name: "Open sign-in" });
 
-      // The human consents in the browser; the host commits it on the next
-      // list. Nothing here calls `reload` — the poll has to find it.
       toolAnswer = TOOLS;
       await act(async () => {
         await vi.advanceTimersByTimeAsync(2_500);
@@ -698,8 +624,6 @@ describe("App, once the host has answered with a crew", () => {
         ).toBeInTheDocument(),
       );
 
-      // Settled, so the interval is gone: a crew tab left open must not shell
-      // the host every two seconds for the rest of the session.
       const settled = listTools.mock.calls.length;
       await act(async () => {
         await vi.advanceTimersByTimeAsync(6_000);
@@ -710,8 +634,6 @@ describe("App, once the host has answered with a crew", () => {
     }
   });
 
-  /** A tool that is not installed cannot be signed into, so nothing is
-      offered — a Connect button there would start a flow that cannot help. */
   it("offers no sign-in for a tool that is not on this Mac", async () => {
     toolAnswer = {
       tools: [
@@ -723,11 +645,7 @@ describe("App, once the host has answered with a crew", () => {
         },
       ],
     };
-    await openCrew();
-    await waitFor(() => expect(card("Writer")).toBeInTheDocument());
-    await userEvent.click(
-      within(card("Writer")).getByRole("button", { name: "Edit" }),
-    );
+    await openBotEditor("Writer");
 
     expect(
       await screen.findByRole("button", { name: "Terminal" }),
@@ -741,19 +659,8 @@ describe("App, once the host has answered with a crew", () => {
   });
 
   it("greys out an engine the Doctor could not find, and says how to install it", async () => {
-    await openCrew();
-    await waitFor(() => expect(card("Writer")).toBeInTheDocument());
-    await userEvent.click(
-      within(card("Writer")).getByRole("button", { name: "Edit" }),
-    );
+    await openBotEditor("Writer");
 
-    // Hermes is not on this machine, so the card stops advertising itself and
-    // says what to do about it instead. The text is the Doctor's `remedy` —
-    // the one written knowing what was actually found — not the catalog's
-    // constant `installHint`.
-    // Re-queried inside the wait: the probe resolves after the picker has
-    // already painted, so React replaces this node and a reference taken
-    // before then goes stale.
     await waitFor(() =>
       expect(
         within(screen.getByRole("button", { name: /Hermes/ })).getByText(
@@ -767,7 +674,6 @@ describe("App, once the host has answered with a crew", () => {
       ),
     ).not.toBeInTheDocument();
 
-    // Claude is installed, so nothing about its card changes.
     const claude = screen.getByRole("button", { name: /Claude Code/ });
     expect(
       within(claude).getByText(
@@ -777,10 +683,6 @@ describe("App, once the host has answered with a crew", () => {
   });
 
   it("keeps the picker usable when the Doctor probe fails", async () => {
-    // A probe shells out to vendor CLIs, so it is the call here most likely to
-    // hang or blow up. When it does, the catalog is still worth drawing: not
-    // knowing whether an engine is installed is a smaller loss than replacing
-    // the crew view with an error.
     harnessDoctor = vi.fn(async () => {
       throw new Error("probe timed out");
     });
@@ -789,14 +691,8 @@ describe("App, once the host has answered with a crew", () => {
       hello: HELLO,
     });
 
-    await openCrew();
-    await waitFor(() => expect(card("Writer")).toBeInTheDocument());
-    await userEvent.click(
-      within(card("Writer")).getByRole("button", { name: "Edit" }),
-    );
+    await openBotEditor("Writer");
 
-    // Every card still there, still showing its blurb — nothing greyed on the
-    // strength of an answer nobody got.
     const hermes = screen.getByRole("button", { name: /Hermes/ });
     expect(
       within(hermes).getByText("A preset the mock has never heard of"),
@@ -808,20 +704,13 @@ describe("App, once the host has answered with a crew", () => {
   });
 
   it("paints the catalog before the Doctor has answered", async () => {
-    // The whole reason `harness/list` and `harness/doctor` are two calls: the
-    // cheap one must not wait on the expensive one. This holds the probe open
-    // forever and asserts the picker opened anyway.
     harnessDoctor = vi.fn(() => new Promise<HarnessDoctorResult>(() => {}));
     vi.mocked(connectHost).mockResolvedValue({
       client: client(),
       hello: HELLO,
     });
 
-    await openCrew();
-    await waitFor(() => expect(card("Writer")).toBeInTheDocument());
-    await userEvent.click(
-      within(card("Writer")).getByRole("button", { name: "Edit" }),
-    );
+    await openBotEditor("Writer");
 
     const hermes = screen.getByRole("button", { name: /Hermes/ });
     expect(
@@ -830,12 +719,7 @@ describe("App, once the host has answered with a crew", () => {
   });
 
   it("saves the editor through the host and redraws from what it stored", async () => {
-    await openCrew();
-    await waitFor(() => expect(card("Writer")).toBeInTheDocument());
-
-    await userEvent.click(
-      within(card("Writer")).getByRole("button", { name: "Edit" }),
-    );
+    await openBotEditor("Writer");
     await userEvent.clear(screen.getByLabelText("Name"));
     await userEvent.type(screen.getByLabelText("Name"), "Ghostwriter");
     await userEvent.click(screen.getByRole("button", { name: "Notion" }));
@@ -849,17 +733,19 @@ describe("App, once the host has answered with a crew", () => {
         harnessId: "claude",
       }),
     );
-    // The grid is showing the row the host now holds, not the form's echo.
-    await waitFor(() => expect(card("Ghostwriter")).toBeInTheDocument());
-    expect(within(card("Ghostwriter")).getByText("Notion")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: /^Ghostwriter/ }),
+      ).toBeInTheDocument(),
+    );
     expect(screen.queryByLabelText("Name")).not.toBeInTheDocument();
   });
 
   it("adds a bot through a shaping chat, not the editor form", async () => {
-    await openCrew();
-    await waitFor(() => expect(card("Writer")).toBeInTheDocument());
+    await openApp();
+    await screen.findByRole("button", { name: /^Writer/ });
 
-    await userEvent.click(screen.getByRole("button", { name: /Add a bot/ }));
+    await userEvent.click(screen.getByRole("button", { name: /^New bot/ }));
 
     expect(createBot).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -887,37 +773,24 @@ describe("App, once the host has answered with a crew", () => {
     );
   });
 
-  it("removes a worker and stops showing it", async () => {
-    await openCrew();
-    await waitFor(() => expect(card("Writer")).toBeInTheDocument());
+  it("removes a worker from the bot editor and stops showing it", async () => {
+    await openBotEditor("Writer");
 
-    await userEvent.click(
-      within(card("Writer")).getByRole("button", { name: "Remove" }),
-    );
+    await userEvent.click(screen.getByRole("button", { name: "Remove" }));
 
     expect(removeBot).toHaveBeenCalledWith({ botId: "writer" });
     await waitFor(() =>
-      expect(within(grid()).queryByText("Writer")).toBeNull(),
+      expect(screen.queryByRole("button", { name: /^Writer/ })).toBeNull(),
     );
-    expect(card("Chief")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Chief/ })).toBeInTheDocument();
   });
 
   it("gives Chief no Remove, and keeps it if one is somehow pressed", async () => {
-    await openCrew();
-    await waitFor(() => expect(card("Chief")).toBeInTheDocument());
+    await openBotEditor("Chief");
 
-    expect(
-      within(card("Chief")).queryByRole("button", { name: "Remove" }),
-    ).not.toBeInTheDocument();
-
-    // The editor is the other way in, and it hides the button too — so the
-    // refusal is asserted where the UI cannot reach: at the host call.
     await expect(removeBot({ botId: "chief" })).rejects.toMatchObject({
       code: RPC_ERROR.CHIEF_REQUIRED,
     });
-    await userEvent.click(
-      within(card("Chief")).getByRole("button", { name: "Edit" }),
-    );
     const editor = screen.getByRole("dialog", { name: "Customize Chief" });
     expect(
       within(editor).queryByRole("button", { name: "Remove" }),
@@ -931,12 +804,7 @@ describe("App, once the host has answered with a crew", () => {
         message: "unknown tool: telepathy",
       }),
     );
-    await openCrew();
-    await waitFor(() => expect(card("Writer")).toBeInTheDocument());
-
-    await userEvent.click(
-      within(card("Writer")).getByRole("button", { name: "Edit" }),
-    );
+    await openBotEditor("Writer");
     await userEvent.clear(screen.getByLabelText("Name"));
     await userEvent.type(screen.getByLabelText("Name"), "Ghostwriter");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -944,7 +812,6 @@ describe("App, once the host has answered with a crew", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "unknown tool: telepathy",
     );
-    // The editor is still open holding what the user typed.
     expect(screen.getByLabelText("Name")).toHaveValue("Ghostwriter");
   });
 });

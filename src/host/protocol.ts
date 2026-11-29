@@ -84,6 +84,13 @@ export const THREAD_BRANCH = "thread/branch";
 export const SUPERVISOR_STATUS = "supervisor/status";
 export const INBOX_RESURFACE = "inbox/resurface";
 export const INBOX_LIST = "inbox/list";
+/** Mark one Inbox event or all unread Inbox events read (JAB-012). */
+export const INBOX_MARK_READ = "inbox/markRead";
+/** In-app Kanban Board CRUD methods (JAB-015). */
+export const BOARD_LIST = "board/list";
+export const BOARD_CREATE = "board/create";
+export const BOARD_UPDATE = "board/update";
+export const BOARD_DELETE = "board/delete";
 /** Whether this build and this Mac can put a card in front of someone who is
     not looking at JaBot, and whether they have said yes (#27). */
 export const NOTIFY_STATUS = "notify/status";
@@ -818,6 +825,8 @@ export interface InboxListResult {
   events: InboxEventView[];
   sleeping: SleepingThreadView[];
   unread: number;
+  /** Stable IDs of non-`inbox_events` notifications persisted as read (JAB-012). */
+  readIds?: string[];
 }
 
 /** Which tier of the catalog a card came from (#13): compiled-in card,
@@ -2031,4 +2040,78 @@ export interface PrMineResult {
   pullRequests: GithubPullRequestView[];
   /** Why GitHub could not be asked, if it could not. */
   unavailable?: PrUnavailable;
+}
+
+/** Mark one Inbox notification or all unread notifications read (JAB-012). */
+export interface InboxMarkReadParams {
+  eventId?: string;
+  notificationId?: string;
+  notificationIds?: string[];
+  all?: boolean;
+}
+
+export interface InboxMarkReadResult {
+  updated: number;
+  unread: number;
+}
+
+export type BoardStatusWire =
+  "backlog" | "ready" | "in_progress" | "in_review" | "done";
+
+export type BoardPriorityWire = "P1" | "P2" | "P3";
+
+export interface BoardCardView {
+  id: string;
+  title: string;
+  description: string;
+  status: BoardStatusWire;
+  category: string;
+  priority: BoardPriorityWire;
+  linkedThreadId?: string;
+  linkedPrId?: string;
+  linkedPrLabel?: string;
+  linkedPrUrl?: string;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BoardListResult {
+  cards: BoardCardView[];
+}
+
+export interface BoardCreateParams {
+  title: string;
+  description?: string;
+  status?: BoardStatusWire;
+  category?: string;
+  priority?: BoardPriorityWire;
+  linkedThreadId?: string;
+  linkedPrId?: string;
+  linkedPrLabel?: string;
+  linkedPrUrl?: string;
+  sortOrder?: number;
+}
+
+export interface BoardUpdateParams {
+  cardId: string;
+  title?: string;
+  description?: string;
+  status?: BoardStatusWire;
+  category?: string;
+  priority?: BoardPriorityWire;
+  linkedThreadId?: string | null;
+  linkedPrId?: string | null;
+  linkedPrLabel?: string | null;
+  linkedPrUrl?: string | null;
+  sortOrder?: number;
+}
+
+export interface BoardDeleteParams {
+  cardId: string;
+}
+
+export interface BoardDeleteResult {
+  cardId: string;
+  deleted: boolean;
 }

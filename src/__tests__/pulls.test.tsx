@@ -8,11 +8,25 @@
  * the poll cannot reach GitHub: the rows are linkage, they needed no
  * credential, and they must not disappear because a token did.
  */
-import { render, renderHook, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { PullRequestsView } from "../views/PullRequestsView";
-import { mergeBoards, mineRow, prRow, usePullRequests } from "../views/pulls";
+import {
+  mergeBoards,
+  mineRow,
+  openableThread,
+  POLL_IDLE_MS,
+  prRow,
+  resolvePullRequest,
+  usePullRequests,
+} from "../views/pulls";
 import type {
   GithubPullRequestView,
   HostClient,
@@ -273,6 +287,42 @@ describe("folding the two boards into one list", () => {
     const linked = [prRow(wire())];
     expect(mergeBoards(linked, null)).toEqual(linked);
   });
+
+  it("resolves saved PR references by exact ID, URL, canonical provider key, or repo#number", () => {
+    const merged = mergeBoards(
+      [prRow(wire({ id: "pr-db-1" }))],
+      [mineRow(mineWire({ repo: "jabreeflor/jabot", number: 23 }))],
+    );
+    expect(resolvePullRequest(merged, { id: "pr-db-1" })?.id).toBe("pr-db-1");
+    expect(
+      resolvePullRequest(merged, {
+        id: "github:jabreeflor/jabot#23",
+        url: "https://github.com/jabreeflor/jabot/pull/23/",
+      })?.id,
+    ).toBe("pr-db-1");
+    expect(
+      resolvePullRequest(merged, {
+        id: "github:jabreeflor/jabot#23",
+      })?.id,
+    ).toBe("pr-db-1");
+    expect(
+      resolvePullRequest(merged, {
+        id: "mine:jabreeflor/jabot#23",
+      })?.id,
+    ).toBe("pr-db-1");
+    expect(
+      resolvePullRequest(merged, {
+        id: "old-db-id",
+        label: "jabreeflor/jabot#23",
+      })?.id,
+    ).toBe("pr-db-1");
+    expect(
+      resolvePullRequest(merged, {
+        id: "pr-missing",
+        label: "jabreeflor/jabot#999",
+      }),
+    ).toBeUndefined();
+  });
 });
 
 describe("what the board asks the host for", () => {
@@ -314,5 +364,190 @@ describe("what the board asks the host for", () => {
     expect(result.current.pullRequests?.map((pr) => pr.number)).toEqual([
       23, 7,
     ]);
+    // GitHub answered as somebody, so that somebody wrote these.
+    expect(
+      result.current.pullRequests?.find((pr) => pr.number === 7),
+    ).toMatchObject({ author: "octocat", mine: true });
+  });
+
+  it("does not call an empty linked board an answer while GitHub is asked", async () => {
+    let answer: (value: unknown) => void = () => {};
+    const listPullRequests = vi.fn(async () => ({ pullRequests: [] }));
+    const myPullRequests = vi.fn(
+      () => new Promise((resolve) => (answer = resolve)),
+    );
+    const client = {
+      listPullRequests,
+      myPullRequests,
+    } as unknown as HostClient;
+    const { result } = renderHook(() => usePullRequests(client, true));
+
+    await waitFor(() => expect(listPullRequests).toHaveBeenCalled());
+    await waitFor(() => expect(myPullRequests).toHaveBeenCalled());
+    expect(result.current.pullRequests).toBeNull();
+
+    await act(async () => {
+      answer({ account: "octocat", pullRequests: [] });
+    });
+    expect(result.current.pullRequests).toEqual([]);
+  });
+
+  it("settles on a failed GitHub answer instead of loading forever", async () => {
+    const client = {
+      listPullRequests: vi.fn(async () => ({ pullRequests: [] })),
+      myPullRequests: vi.fn(async () => {
+        throw new Error("boom");
+      }),
+    } as unknown as HostClient;
+    const { result } = renderHook(() => usePullRequests(client, true));
+
+    await waitFor(() => expect(result.current.error).toBe("boom"));
+    expect(result.current.pullRequests).toEqual([]);
+  });
+});
+
+/*
+ * Codex review of #320, finding 4: the host keeps a deleted session's
+ * `threadId` on the linkage row, so the id alone must never be enough to draw
+ * an "Open session" control.
+ */
+describe("a session that has been deleted", () => {
+  it("is carried onto the row from the host's thread state", () => {
+    expect(prRow(wire()).sessionAvailable).toBe(true);
+    expect(openableThread(prRow(wire()))).toBe("t-auth");
+    const gone = prRow(wire({ threadState: "deleted" }));
+    expect(gone.threadId).toBe("t-auth");
+    expect(gone.sessionAvailable).toBe(false);
+    expect(openableThread(gone)).toBeUndefined();
+    // A row with no thread has nothing to be available.
+    expect(mineRow(mineWire()).sessionAvailable).toBeUndefined();
+    expect(openableThread(mineRow(mineWire()))).toBeUndefined();
+    expect(
+      mineRow(mineWire({ threadId: "t-x", threadState: "deleted" }))
+        .sessionAvailable,
+    ).toBe(false);
+  });
+
+  it("survives folding in GitHub's row for the same PR", () => {
+    const linked = [prRow(wire({ threadState: "deleted" }))];
+    const same = { number: 23, repo: "jabreeflor/jabot" };
+    // pr/mine did not name the thread at all…
+    const [bare] = mergeBoards(linked, [mineRow(mineWire(same))]);
+    expect(bare.threadId).toBe("t-auth");
+    expect(bare.sessionAvailable).toBe(false);
+    expect(openableThread(bare)).toBeUndefined();
+    // …or named it without saying whether it still exists.
+    const [named] = mergeBoards(linked, [
+      mineRow(mineWire({ ...same, threadId: "t-auth" })),
+    ]);
+    expect(named.sessionAvailable).toBe(false);
+    // `thread/delete` is a tombstone the host never lifts, so a `pr/mine`
+    // row that still says "active" is stale, not a revival.
+    const [stale] = mergeBoards(linked, [
+      mineRow(mineWire({ ...same, threadId: "t-auth", threadState: "active" })),
+    ]);
+    expect(stale.sessionAvailable).toBe(false);
+    expect(openableThread(stale)).toBeUndefined();
+    // Nor the other way round: pr/mine saw the deletion first.
+    const [first] = mergeBoards(
+      [prRow(wire())],
+      [
+        mineRow(
+          mineWire({ ...same, threadId: "t-auth", threadState: "deleted" }),
+        ),
+      ],
+    );
+    expect(openableThread(first)).toBeUndefined();
+    // A different thread is not judged by the old one's fate.
+    const [other] = mergeBoards(linked, [
+      mineRow(mineWire({ ...same, threadId: "t-new" })),
+    ]);
+    expect(openableThread(other)).toBe("t-new");
+  });
+
+  // The real host's answer is the first: `pr/list` stops listing a PR once
+  // its thread is deleted. A row that says "deleted" is the second.
+  it.each([
+    ["drops the row", () => []],
+    ["marks the row deleted", () => [wire({ threadState: "deleted" })]],
+  ] as const)(
+    "is dropped on the next poll, past an older pr/mine answer, when pr/list %s",
+    async (_, afterDelete) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        let deleted = false;
+        const client = {
+          listPullRequests: vi.fn(async () => ({
+            pullRequests: deleted ? afterDelete() : [wire()],
+          })),
+          // Asked once, before the deletion, and never again until a refresh.
+          myPullRequests: vi.fn(async () => ({
+            account: "jabreeflor",
+            pullRequests: [
+              mineWire({
+                number: 23,
+                repo: "jabreeflor/jabot",
+                threadId: "t-auth",
+                threadState: "active",
+              }),
+            ],
+          })),
+        } as unknown as HostClient;
+        const { result } = renderHook(() => usePullRequests(client, true));
+        await waitFor(() =>
+          expect(result.current.pullRequests?.[0]?.mine).toBe(true),
+        );
+        expect(openableThread(result.current.pullRequests![0])).toBe("t-auth");
+
+        deleted = true;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(POLL_IDLE_MS);
+        });
+        await waitFor(() =>
+          expect(result.current.pullRequests![0].sessionAvailable).toBe(false),
+        );
+        // Still on the board — GitHub still has it — just without a session.
+        expect(result.current.pullRequests).toHaveLength(1);
+        expect(openableThread(result.current.pullRequests![0])).toBeUndefined();
+        expect(client.myPullRequests).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("is not judged by pr/list before pr/list has answered", () => {
+    const named = mineRow(
+      mineWire({ number: 23, repo: "jabreeflor/jabot", threadId: "t-auth" }),
+    );
+    expect(openableThread(mergeBoards(null, [named])[0])).toBe("t-auth");
+    expect(openableThread(mergeBoards([], [named])[0])).toBeUndefined();
+  });
+
+  it("draws no session chip on its row", () => {
+    const onOpenThread = vi.fn();
+    render(
+      <PullRequestsView
+        pullRequests={mergeBoards(
+          [
+            prRow(wire({ threadState: "deleted" })),
+            prRow(
+              wire({
+                id: "pr-2",
+                number: 24,
+                threadId: "t-live",
+                threadTitle: "Live session",
+              }),
+            ),
+          ],
+          [mineRow(mineWire({ number: 23, repo: "jabreeflor/jabot" }))],
+        )}
+        onOpenThread={onOpenThread}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Auth migration" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Live session" }),
+    ).toBeInTheDocument();
   });
 });

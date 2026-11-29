@@ -116,14 +116,16 @@ test.describe("stable states @visual", () => {
         windowSize: "desktop",
       });
       try {
-        await opened.page.getByRole("button", { name: /^Inbox/ }).click();
+        await opened.page
+          .getByRole("button", { name: /^Notifications/ })
+          .click();
         await expect(
-          opened.page.getByRole("heading", { name: "Inbox" }),
+          opened.page.getByRole("heading", { name: "Notifications" }),
         ).toBeVisible();
         await expect(opened.page.getByText("Permission")).toBeVisible();
         const allow = opened.page.getByRole("button", { name: "Allow" });
         if (!(await allow.isVisible())) {
-          await opened.page.getByRole("button", { name: /Run ls/ }).click();
+          await opened.page.getByRole("button", { name: /^Run ls/ }).click();
         }
         await expect(allow).toBeVisible();
         await shot(opened.page, `inbox-permission-${theme}-desktop`);

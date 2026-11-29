@@ -140,6 +140,27 @@ html[data-translucency="on"]
   padding: 18px var(--sp-1);
 }
 
+/* Shared compact pill chips used by Schedules and Onboarding. */
+.minichip {
+  font-size: var(--fs-caps);
+  font-weight: 400;
+  color: var(--dim);
+  background: var(--raise);
+  border-radius: 6px;
+  padding: 2px var(--sp-3);
+}
+
+.chief-badge {
+  margin-left: auto;
+  font-size: var(--fs-caps);
+  font-weight: 500;
+  color: var(--amber);
+  background: rgba(232, 163, 61, 0.12);
+  border-radius: 6px;
+  padding: 2px var(--sp-3);
+  align-self: flex-start;
+}
+
 /* Shared pill button. `.main` is the affirmative action, `.danger` destroys. */
 .btn {
   font: 13px var(--font-ui);

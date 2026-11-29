@@ -4,6 +4,7 @@
 //! session — Tauri IPC now, Unix socket later, same messages.
 
 mod acp;
+mod board;
 mod chief;
 mod crew;
 mod git;

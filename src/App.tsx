@@ -69,7 +69,6 @@ import {
   PullRequest,
   Selection,
   ThreadSummary,
-  ToolOption,
 } from "./components/types";
 import { Onboarding } from "./onboarding/Onboarding";
 import {
@@ -78,6 +77,12 @@ import {
   type OnboardingProfile,
 } from "./onboarding/state";
 import { useCrew, useHarnessCatalog } from "./views/crew";
+import {
+  useBoard,
+  useBoardLinkedThreads,
+  type BoardLinkedThreads,
+  type BoardState,
+} from "./views/board";
 import { usePullRequests, type PullRequests } from "./views/pulls";
 import { useGithubAuth, type GithubAuth } from "./views/github";
 import {
@@ -95,20 +100,23 @@ import { CrossIcon } from "./components/Icon";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { ChatView, LiveChatView } from "./views/ChatView";
 import { asBotColor, blankBotDraft, isUnformedBot } from "./views/shape-bot";
-import { CrewView } from "./views/CrewView";
+import { BoardView } from "./views/BoardView";
 import { InboxView } from "./views/InboxView";
+import {
+  buildNotificationFeed,
+  collectUnreadTargetIds,
+  summarizeNotificationFeed,
+} from "./views/notifications";
 import { PullRequestsView } from "./views/PullRequestsView";
 import { SchedulesView } from "./views/SchedulesView";
 import { LiveThreadView, ThreadView } from "./views/ThreadView";
 import {
   BOT_TEMPLATES,
   HARNESSES,
-  HOST_TOOLS,
   TOOL_CATALOG,
   hostedByApp,
   initialMockState,
   mockHostReducer,
-  needsYouCount,
   nextBotId,
   nextThreadId,
   noticeThreadId,
@@ -222,6 +230,14 @@ function AppShell({
   });
   const [scheduleError, setScheduleError] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(loadSidebarOpen);
+  const [previewReadIds, setPreviewReadIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [boardLinksEpoch, setBoardLinksEpoch] = useState(0);
+  const bumpBoardLinks = useCallback(
+    () => setBoardLinksEpoch((n) => n + 1),
+    [],
+  );
   const { client, hello, hostError, connecting, reconnectEpoch } = hostSession;
   // Whether the fixtures may stand in for a host answer that has not arrived.
   // Only where no host exists to ask — see `hostedByApp`. Read once: the
@@ -236,6 +252,7 @@ function AppShell({
   // after `useCrew` for that reason, and passed `crew.bots` rather than the
   // fixture fallback below: a host card's bot id would never match a fixture's.
   const inbox = useInbox(client, registered.reload, crew.bots);
+  const board = useBoard(client, fixtures);
   const schedules = useSchedules(client);
   const settings = useSettings(client);
   // Machines a session could run on (JAB-023). One answer serves Settings'
@@ -260,7 +277,6 @@ function AppShell({
   const bots = crew.bots ?? (fixtures ? sidebarBots(state) : []);
   const templates = crew.templates ?? BOT_TEMPLATES;
   const toolChips = crew.tools ?? TOOL_CATALOG;
-  const hostToolChips = crew.hostTools ?? HOST_TOOLS;
   const harnesses = crew.harnesses ?? HARNESSES;
   const enabledHarnesses = harnesses.filter(
     (harness) => !settings.settings?.disabledHarnessIds?.includes(harness.id),
@@ -272,8 +288,10 @@ function AppShell({
   // The PR board's rows, and the badge counted off them. `null` is "not asked
   // yet", so before this the badge was always the fixture's count, even with a
   // host answering — the sidebar said "4 open" over a board that said none.
-  const pullRequests =
-    pulls.pullRequests ?? (fixtures ? state.pullRequests : []);
+  const pullRequests = useMemo(
+    () => pulls.pullRequests ?? (fixtures ? state.pullRequests : []),
+    [pulls.pullRequests, fixtures, state.pullRequests],
+  );
   const openPrs = pulls.pullRequests
     ? pulls.pullRequests.filter((pr) => pr.status === "open").length
     : fixtures
@@ -421,6 +439,7 @@ function AppShell({
         // The row is out of the sidebar; do not leave the main pane pointed at
         // a thread the user just sent away. A refused fold keeps them there.
         if (!folded) return;
+        bumpBoardLinks();
         setSelection((current) =>
           current.view === "thread" && current.threadId === threadId
             ? { view: "inbox" }
@@ -448,6 +467,7 @@ function AppShell({
       }
       void archive(threadId).then((archived) => {
         if (!archived) return;
+        bumpBoardLinks();
         setSelection((current) =>
           current.view === "thread" && current.threadId === threadId
             ? { view: "inbox" }
@@ -467,6 +487,7 @@ function AppShell({
       }
       void remove(threadId).then((deleted) => {
         if (!deleted) return;
+        bumpBoardLinks();
         setSelection((current) =>
           current.view === "thread" && current.threadId === threadId
             ? { view: "inbox" }
@@ -674,7 +695,6 @@ function AppShell({
     const draft = blankBotDraft(bots, enabledHarnesses);
     if (!draft.harnessId) {
       setCreateError("Enable a harness in Settings to add a bot.");
-      setSelection({ view: "crew" });
       return;
     }
     if (crew.bots) {
@@ -683,7 +703,6 @@ function AppShell({
         .then((bot) => setSelection({ view: "bot", botId: bot.id }))
         .catch((err) => {
           setCreateError(formatError(err));
-          setSelection({ view: "crew" });
         });
       return;
     }
@@ -758,6 +777,7 @@ function AppShell({
   };
 
   const reloadInbox = inbox.reload;
+  const reloadBoard = board.reload;
   const reloadSchedules = schedules.reload;
   const reloadCrew = crew.reload;
   const reloadGithub = github.reload;
@@ -767,20 +787,24 @@ function AppShell({
     if (reconnectEpoch === 0) return;
     reloadFolders();
     reloadInbox();
+    reloadBoard();
     reloadSchedules();
     reloadCrew();
     reloadGithub();
     reloadPulls();
     reloadDevices();
+    bumpBoardLinks();
   }, [
     reconnectEpoch,
     reloadFolders,
     reloadInbox,
+    reloadBoard,
     reloadSchedules,
     reloadCrew,
     reloadGithub,
     reloadPulls,
     reloadDevices,
+    bumpBoardLinks,
   ]);
   const editingDraft =
     editor.open && editor.draftId
@@ -809,6 +833,90 @@ function AppShell({
       ) ?? null)
     : null;
 
+  const inboxCards = useMemo(
+    () => inbox.cards ?? (fixtures ? state.inbox : []),
+    [inbox.cards, fixtures, state.inbox],
+  );
+  const effectiveReadIds = client ? inbox.readIds : previewReadIds;
+  const notificationFeed = useMemo(
+    () =>
+      buildNotificationFeed({
+        cards: inboxCards,
+        schedules: schedules.schedules ?? [],
+        pullRequests,
+        readIds: effectiveReadIds,
+      }),
+    [inboxCards, schedules.schedules, pullRequests, effectiveReadIds],
+  );
+  const feedSummary = useMemo(
+    () => summarizeNotificationFeed(notificationFeed),
+    [notificationFeed],
+  );
+  const linkableThreads = useMemo(
+    () =>
+      hostThreads.length > 0 ? hostThreads : fixtures ? state.threads : [],
+    [hostThreads, fixtures, state.threads],
+  );
+  const boardLinks = useBoardLinkedThreads(
+    client,
+    board.cards,
+    linkableThreads,
+    boardLinksEpoch,
+  );
+  const boardUnavailableMessage = connecting
+    ? "Connecting to host storage. Cards cannot be created or edited until SQLite is ready."
+    : hostError
+      ? `Host unavailable (${hostError}). Cards cannot be saved until the host reconnects.`
+      : "Waiting for host storage before accepting board changes.";
+
+  const markNotificationRead = useCallback(
+    async (
+      notificationId: string,
+      targetIds?: readonly string[],
+    ): Promise<boolean> => {
+      const ids =
+        targetIds && targetIds.length > 0 ? targetIds : [notificationId];
+      if (client) {
+        return inbox.markRead(ids);
+      }
+      setPreviewReadIds((prev) => {
+        const next = new Set(prev);
+        next.add(notificationId);
+        for (const id of ids) next.add(id);
+        return next;
+      });
+      return true;
+    },
+    [client, inbox],
+  );
+
+  const markAllNotificationsRead = useCallback(
+    async (targetIds?: readonly string[]): Promise<boolean> => {
+      const ids =
+        targetIds && targetIds.length > 0
+          ? targetIds
+          : collectUnreadTargetIds(notificationFeed);
+      if (client) {
+        return inbox.markAllRead(ids);
+      }
+      setPreviewReadIds((prev) => {
+        const next = new Set(prev);
+        for (const item of notificationFeed) {
+          if (!item.sleeping) next.add(item.id);
+        }
+        for (const id of ids) next.add(id);
+        return next;
+      });
+      return true;
+    },
+    [client, inbox, notificationFeed],
+  );
+
+  const openBoardCount = (board.cards ?? []).filter(
+    (card) => card.status !== "done",
+  ).length;
+  const shellError = foldError ?? createError;
+
   return (
     <div className="app-shell">
       <div className="titlebar-drag" data-tauri-drag-region />
@@ -825,11 +933,11 @@ function AppShell({
         selection={selection}
         open={sidebarOpen}
         onToggle={toggleSidebar}
-        // The host's own count, not a second classification of the rows this
-        // renderer happens to be holding: `count_unread_inbox` is the badge
-        // `resurface.md` specifies, and it is the number the phone already
-        // draws. Two devices disagreeing about one host would be two products.
-        inboxCount={inbox.unread ?? (fixtures ? needsYouCount(state) : 0)}
+        // Derived from the exact same unified notification feed that
+        // Notification Center displays (JAB-012) so badge and list never drift.
+        inboxCount={feedSummary.unreadTotal}
+        actionRequiredCount={feedSummary.actionRequiredTotal}
+        boardCount={openBoardCount}
         openPrCount={openPrs}
         userName={profile.userName}
         hostLine={hostLine(hello, hostError, connecting)}
@@ -842,8 +950,8 @@ function AppShell({
         onSelectThread={(threadId) =>
           setSelection({ view: "thread", threadId })
         }
-        onOpenCrew={() => setSelection({ view: "crew" })}
         onAddBot={startChatCreate}
+        onOpenBoard={() => setSelection({ view: "board" })}
         onOpenInbox={() => setSelection({ view: "inbox" })}
         onOpenPullRequests={() => setSelection({ view: "prs" })}
         onOpenSchedules={() => setSelection({ view: "schedules" })}
@@ -857,10 +965,17 @@ function AppShell({
         onThreadMenu={(thread, position) => setMenu({ thread, position })}
       />
 
-      {foldError && (
+      {shellError && (
         <div className="app-error" role="alert">
-          <span>{foldError}</span>
-          <button type="button" onClick={clearFoldError} aria-label="Dismiss">
+          <span>{shellError}</span>
+          <button
+            type="button"
+            onClick={() => {
+              clearFoldError();
+              setCreateError(null);
+            }}
+            aria-label="Dismiss"
+          >
             <CrossIcon />
           </button>
         </div>
@@ -927,6 +1042,19 @@ function AppShell({
             state={state}
             fixtures={fixtures}
             inbox={inbox}
+            notificationReadIds={effectiveReadIds}
+            onMarkNotificationRead={markNotificationRead}
+            onMarkAllNotificationsRead={markAllNotificationsRead}
+            board={board}
+            boardLinks={boardLinks}
+            boardUnavailableMessage={boardUnavailableMessage}
+            onReconnect={
+              hostError
+                ? () => {
+                    void hostSession.reconnect();
+                  }
+                : undefined
+            }
             schedules={schedules}
             settings={settings}
             hostTargets={hostTargets}
@@ -940,7 +1068,6 @@ function AppShell({
             }
             bots={bots}
             templates={templates}
-            tools={[...toolChips, ...hostToolChips]}
             harnesses={harnesses}
             harnessCatalogLoaded={!client || crew.harnesses !== null}
             onRefreshHarnesses={client ? crew.refreshHarnesses : undefined}
@@ -972,11 +1099,8 @@ function AppShell({
               }
             }}
             onEditBot={(botId) => setEditor({ open: true, botId })}
-            onAddBot={startChatCreate}
-            onRemoveBot={(botId) => removeBot(botId, false)}
             onShapeBot={shapeBot}
             onAcceptDraft={acceptDraft}
-            createError={createError}
             drafts={crew.drafts ?? []}
             onReviewDraft={reviewDraft}
             onRunSetup={onRunSetup}
@@ -1096,6 +1220,13 @@ function MainView({
   state,
   fixtures,
   inbox,
+  notificationReadIds,
+  onMarkNotificationRead,
+  onMarkAllNotificationsRead,
+  board,
+  boardLinks,
+  boardUnavailableMessage,
+  onReconnect,
   schedules,
   settings,
   hostTargets,
@@ -1107,7 +1238,6 @@ function MainView({
   onEditSchedule,
   bots,
   templates,
-  tools,
   harnesses,
   harnessCatalogLoaded,
   onRefreshHarnesses,
@@ -1123,12 +1253,9 @@ function MainView({
   onOpenInboxThread,
   onInboxAction,
   onEditBot,
-  onAddBot,
-  onRemoveBot,
   onShapeBot,
   onAcceptDraft,
   onReviewDraft,
-  createError = null,
   drafts = [],
   onRunSetup,
 }: {
@@ -1141,6 +1268,21 @@ function MainView({
   fixtures: boolean;
   /** The Inbox, host-owned from the first answer (#22). */
   inbox: HostInbox;
+  /** Unified persisted read notification IDs (JAB-012). */
+  notificationReadIds: ReadonlySet<string>;
+  onMarkNotificationRead: (
+    notificationId: string,
+    targetIds?: readonly string[],
+  ) => Promise<boolean>;
+  onMarkAllNotificationsRead: (
+    targetIds?: readonly string[],
+  ) => Promise<boolean>;
+  /** In-app Kanban Board (JAB-015). */
+  board: BoardState;
+  /** Board linked sessions resolved across active, folded, archived & deleted states. */
+  boardLinks: BoardLinkedThreads;
+  boardUnavailableMessage: string | null;
+  onReconnect?: () => void;
   /** Recurring jobs, host-owned from the first answer (#25). */
   schedules: Schedules;
   /** App-wide preferences (#26) and paired devices (#19, #29). */
@@ -1161,9 +1303,6 @@ function MainView({
   /** The crew, host-owned once `crew/list` has answered (#17). */
   bots: readonly Bot[];
   templates: readonly BotTemplate[];
-  /** Every chip a crew card may have to name: the MCP catalog plus Chief's
-      host tools, which are in no `tools/list`. */
-  tools: readonly ToolOption[];
   harnesses: readonly HarnessCard[];
   /** Whether `harnesses` is the host's catalog rather than the stand-in. */
   harnessCatalogLoaded: boolean;
@@ -1188,11 +1327,8 @@ function MainView({
   onOpenInboxThread: (threadId: string) => void;
   onInboxAction: (cardId: string, actionId: string) => void;
   onEditBot: (botId: string) => void;
-  onAddBot: () => void;
-  onRemoveBot: (botId: string) => void;
   onShapeBot: (botId: string, draft: BotDraft) => void | Promise<void>;
   onAcceptDraft: (draftId: string) => void;
-  createError?: string | null;
   drafts?: readonly import("./host").BotDraftView[];
   onReviewDraft?: (draftId: string) => void;
   /** Re-enter first-run setup without wiping the stored record. */
@@ -1203,21 +1339,31 @@ function MainView({
       // Rendered by AppShell as the main pane so the composer can sit where
       // the conversation will. This branch is unreachable.
       return null;
-    case "crew":
+    case "board": {
       return (
-        <CrewView
-          bots={bots}
-          harnesses={harnesses}
-          tools={tools}
-          drafts={drafts}
-          error={createError}
-          onEdit={onEditBot}
-          onAdd={onAddBot}
-          onRemove={onRemoveBot}
-          onReviewDraft={onReviewDraft}
-          onRunSetup={onRunSetup}
+        <BoardView
+          cards={board.cards ?? []}
+          threads={boardLinks.threads}
+          deletedThreadIds={boardLinks.deletedThreadIds}
+          resolvingThreadIds={boardLinks.resolvingThreadIds}
+          pullRequests={pullRequests}
+          pullsLoading={!!client && pulls.pullRequests === null && !pulls.error}
+          loading={board.loading && board.cards === null}
+          unavailable={board.unavailable}
+          unavailableMessage={boardUnavailableMessage}
+          onReconnect={onReconnect}
+          error={board.error}
+          onCreate={board.create}
+          onUpdate={board.update}
+          onMove={board.move}
+          onDelete={board.remove}
+          onOpenThread={(threadId) => onSelect({ view: "thread", threadId })}
+          onOpenPullRequests={(prId) =>
+            onSelect(prId ? { view: "prs", prId } : { view: "prs" })
+          }
         />
       );
+    }
     case "inbox":
       return (
         <InboxView
@@ -1225,10 +1371,20 @@ function MainView({
           // is "not asked yet" (a preview build, a unit test), and an empty
           // array is the real answer of a morning with nothing waiting.
           cards={inbox.cards ?? (fixtures ? state.inbox : [])}
+          schedules={schedules.schedules ?? []}
+          pullRequests={pullRequests}
+          readIds={notificationReadIds}
           error={inbox.error}
           loading={inbox.loading && inbox.cards === null}
           onOpenThread={onOpenInboxThread}
+          onOpenSchedules={() => onSelect({ view: "schedules" })}
+          onOpenPullRequests={(prId) =>
+            onSelect(prId ? { view: "prs", prId } : { view: "prs" })
+          }
+          onRefreshSchedules={schedules.reload}
           onAction={onInboxAction}
+          onMarkRead={onMarkNotificationRead}
+          onMarkAllRead={onMarkAllNotificationsRead}
           notify={inbox.notify}
         />
       );
@@ -1281,6 +1437,8 @@ function MainView({
           client={client}
           // Fixtures are only for previews without a host; a live host starts empty.
           pullRequests={pullRequests}
+          initialPrId={selection.prId ?? null}
+          onClearInitialPr={() => onSelect({ view: "prs" })}
           loading={!!client && pulls.pullRequests === null && !pulls.error}
           unavailable={pulls.unavailable}
           error={pulls.error}
@@ -1409,11 +1567,20 @@ function useHost() {
   const [hostError, setHostError] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(true);
   const [reconnectEpoch, setReconnectEpoch] = useState(0);
+  const [connectAttempt, setConnectAttempt] = useState(0);
   const clientRef = useRef<HostClient | null>(null);
 
   const reconnect = useCallback(async () => {
     const active = clientRef.current;
-    if (!active || typeof active.hello !== "function") return;
+    // If the very first handshake failed (no client installed yet), retry the
+    // initial `connectHost()` flow instead of returning a no-op.
+    if (!active) {
+      setConnecting(true);
+      setHostError(null);
+      setConnectAttempt((n) => n + 1);
+      return;
+    }
+    if (typeof active.hello !== "function") return;
     setConnecting(true);
     setHostError(null);
     try {
@@ -1459,6 +1626,7 @@ function useHost() {
           });
         }
         setHello(result);
+        setHostError(null);
         // Kept so the feature slices can call the host directly. The identity
         // is stable for the life of the connection, which is what lets it be an
         // effect dependency without re-fetching on every render.
@@ -1477,7 +1645,7 @@ function useHost() {
       disconnect?.();
       setClient(null);
     };
-  }, [reconnect]);
+  }, [reconnect, connectAttempt]);
 
   return { client, hello, hostError, connecting, reconnect, reconnectEpoch };
 }

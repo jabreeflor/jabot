@@ -108,4 +108,61 @@ describe("host disconnect recovery", () => {
       expect(screen.queryByText("Host disconnected")).not.toBeInTheDocument(),
     );
   });
+
+  it("retries the initial host handshake when Reconnect is clicked after a failed first connection", async () => {
+    const client = {
+      ...mockClient(),
+      listBoardCards: vi.fn(async () => ({
+        cards: [
+          {
+            id: "card-recovered",
+            title: "Recovered SQLite card",
+            description: "Loaded after initial reconnect",
+            status: "ready" as const,
+            category: "Dev",
+            priority: "P1" as const,
+            sortOrder: 0,
+            createdAt: "2026-08-20T10:00:00Z",
+            updatedAt: "2026-08-20T10:00:00Z",
+          },
+        ],
+      })),
+      createBoardCard: vi.fn(),
+      updateBoardCard: vi.fn(),
+      deleteBoardCard: vi.fn(),
+    };
+    connected
+      .mockRejectedValueOnce(new Error("initial handshake failed"))
+      .mockResolvedValueOnce({
+        client: client as unknown as HostClient,
+        hello: HELLO,
+      });
+
+    // Simulate desktop app mode where the Board gates local writes until SQLite connects.
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    try {
+      render(<App />);
+
+      // Open the Board while initial connection has failed -> unavailable banner offers Reconnect.
+      await userEvent.click(
+        await screen.findByRole("button", { name: /^Board/ }),
+      );
+      const status = await screen.findByRole("status");
+      expect(status).toHaveTextContent("initial handshake failed");
+      expect(screen.getByRole("button", { name: "New card" })).toBeDisabled();
+
+      // Click the Board's Reconnect button -> retries connectHost() and loads SQLite cards.
+      const boardReconnect = status.querySelector("button");
+      expect(boardReconnect).not.toBeNull();
+      await userEvent.click(boardReconnect!);
+
+      await waitFor(() => expect(connected).toHaveBeenCalledTimes(2));
+      expect(
+        await screen.findByRole("button", { name: "Recovered SQLite card" }),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "New card" })).toBeEnabled();
+    } finally {
+      delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    }
+  });
 });
