@@ -558,6 +558,7 @@ function AppShell({
         if (!archived) return;
         registered.dropThread(threadId, "active");
         registered.upsertThread(threadRowFromState(archived));
+        inbox.reload();
         bumpBoardLinks();
         setSelection((current) =>
           current.view === "thread" && current.threadId === threadId
@@ -573,7 +574,15 @@ function AppShell({
     const onHost = client !== null && isHostThread(threadId);
     setMenu(null);
     if (!onHost) {
+      const existing = state.threads.find((t) => t.id === threadId);
+      const ids = unreadByThread.get(threadId) ?? [];
       dispatch({ type: "reopenThread", threadId });
+      if (ids.length > 0) {
+        setPreviewReadIds((prev) => new Set([...prev, ...ids]));
+      }
+      if (existing) {
+        setLastCreatedThread({ ...existing, state: "active" });
+      }
       setSelection({ view: "thread", threadId });
       return;
     }
@@ -582,6 +591,15 @@ function AppShell({
       const summary = threadRowFromState(restored);
       registered.dropThread(threadId, "archived");
       registered.upsertThread(summary);
+      // Reconcile the notification snapshot before evaluating conflicting
+      // filters so an unarchived thread whose host inbox cards were cleared
+      // never retains a stale unread dot or gets hidden by an active Unread
+      // filter (JAB-018).
+      if (restored.unread === 0) {
+        inbox.noteThreadRead(threadId);
+      } else {
+        inbox.reload();
+      }
       setLastCreatedThread(summary);
       bumpBoardLinks();
       setSelection({ view: "thread", threadId });

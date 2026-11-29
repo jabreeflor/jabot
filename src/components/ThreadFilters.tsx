@@ -2,6 +2,8 @@
 //! harness, bot, project) with live faceted counts, active filter chips, and
 //! one-click reset.
 
+import { useEffect, useRef, type RefObject } from "react";
+
 import { ArchiveIcon, CrossIcon } from "./Icon";
 import { harnessLabel, threadHarnesses } from "./ThreadHarnesses";
 import type {
@@ -368,16 +370,23 @@ export function ThreadFilterBar({
   open,
   filters,
   facets,
+  returnFocusRef,
   onChange,
   onReset,
 }: {
   open: boolean;
   filters: ThreadFilterState;
   facets: ThreadFilterFacets;
+  /** Stable control outside the bar (e.g., the Filters toolbar toggle) to
+      receive focus when Reset or removing the last chip unmounts the bar. */
+  returnFocusRef?: RefObject<HTMLButtonElement | null>;
   onChange: (next: ThreadFilterState) => void;
   onReset: () => void;
 }) {
   const active = hasActiveFilters(filters);
+  const unreadButtonRef = useRef<HTMLButtonElement | null>(null);
+  const chipRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const pendingFocusRef = useRef<"stable" | { chipIndex: number } | null>(null);
 
   const activeChips: { key: string; label: string; remove: () => void }[] = [];
   if (filters.unread) {
@@ -427,6 +436,25 @@ export function ThreadFilterBar({
     });
   }
 
+  // Keep keyboard focus on a stable filter control whenever Reset or removing
+  // an active chip unmounts the previously focused button.
+  useEffect(() => {
+    const target = pendingFocusRef.current;
+    if (!target) return;
+    pendingFocusRef.current = null;
+    if (target !== "stable") {
+      const chip = chipRefs.current[target.chipIndex];
+      if (chip) {
+        chip.focus();
+        return;
+      }
+    }
+    const stable = unreadButtonRef.current ?? returnFocusRef?.current ?? null;
+    stable?.focus();
+  }, [filters, open, returnFocusRef]);
+
+  chipRefs.current.length = activeChips.length;
+
   if (!open && !active) return null;
 
   return (
@@ -440,6 +468,7 @@ export function ThreadFilterBar({
         <div className="thread-filters-controls">
           <div className="thread-filters-toggles">
             <button
+              ref={unreadButtonRef}
               type="button"
               className="filter-toggle-chip"
               aria-pressed={filters.unread}
@@ -547,13 +576,22 @@ export function ThreadFilterBar({
       {active && (
         <div className="thread-filters-active" role="status" aria-live="polite">
           <div className="thread-filters-chips">
-            {activeChips.map((chip) => (
+            {activeChips.map((chip, index) => (
               <button
                 key={chip.key}
+                ref={(node) => {
+                  chipRefs.current[index] = node;
+                }}
                 type="button"
                 className="active-filter-chip"
                 aria-label={`Remove ${chip.label} filter`}
-                onClick={chip.remove}
+                onClick={() => {
+                  pendingFocusRef.current =
+                    activeChips.length <= 1
+                      ? "stable"
+                      : { chipIndex: Math.min(index, activeChips.length - 2) };
+                  chip.remove();
+                }}
               >
                 <span>{chip.label}</span>
                 <CrossIcon className="chip-x" />
@@ -568,7 +606,10 @@ export function ThreadFilterBar({
             <button
               type="button"
               className="filter-reset-btn"
-              onClick={onReset}
+              onClick={() => {
+                pendingFocusRef.current = "stable";
+                onReset();
+              }}
             >
               Reset
             </button>

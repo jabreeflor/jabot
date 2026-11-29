@@ -151,6 +151,17 @@ export const SYNC_RESUME_FROM = "sync/resumeFrom";
 /** A new Inbox card on a thread that did *not* resurface — a schedule firing
     on an active standing thread moves nothing in the sidebar (#25). */
 export const INBOX_EVENT = "inbox/event";
+/** Host-wide hint that a thread was opened, mutated, or changed harness/bot
+    participation (JAB-017, JAB-019). */
+export const THREAD_CHANGED = "thread/changed";
+
+export interface ThreadChangedParams {
+  hostId: string;
+  threadId: string;
+  kind: string;
+  folderId?: string;
+  botId?: string;
+}
 
 export type RequestId = number | string | null;
 

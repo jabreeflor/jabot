@@ -35,14 +35,16 @@ import type {
   ThreadSummary,
   TranscriptItem,
 } from "../components/types";
-import type {
-  BranchedFromView,
-  HandoffView,
-  HostClient,
-  ProcessView,
-  ThreadResumeResult,
-  ThreadSetModelResult,
-  ThreadStateResult,
+import {
+  THREAD_CHANGED,
+  type BranchedFromView,
+  type HandoffView,
+  type HostClient,
+  type ProcessView,
+  type ThreadChangedParams,
+  type ThreadResumeResult,
+  type ThreadSetModelResult,
+  type ThreadStateResult,
 } from "../host";
 import { hostErrorText } from "./errors";
 import { streamStatus, useThreadTranscript } from "./transcript";
@@ -630,10 +632,29 @@ function useThreadFacts(
   applyState: (state: ThreadStateResult) => void;
 } {
   const [facts, setFacts] = useState<ThreadFacts | undefined>(undefined);
+  const [refreshEpoch, setRefreshEpoch] = useState(0);
   const applyState = useCallback(
     (state: ThreadStateResult) => setFacts(factsOf(state)),
     [],
   );
+
+  // Refresh open thread header metadata (participating harnesses, handoff,
+  // etc.) live when the host emits `thread/changed` for this thread (JAB-019).
+  useEffect(() => {
+    if (typeof client.onNotification !== "function") return;
+    try {
+      return client.onNotification((notification) => {
+        if (notification.method !== THREAD_CHANGED) return;
+        const params = notification.params as ThreadChangedParams | undefined;
+        if (params?.threadId === threadId) {
+          setRefreshEpoch((n) => n + 1);
+        }
+      });
+    } catch {
+      return;
+    }
+  }, [client, threadId]);
+
   useEffect(() => {
     let cancelled = false;
     // Method lookup guarded too, the way `useCrew` guards the Doctor: a
@@ -651,7 +672,7 @@ function useThreadFacts(
     return () => {
       cancelled = true;
     };
-  }, [client, threadId, modelFallbackSeq]);
+  }, [client, threadId, modelFallbackSeq, refreshEpoch]);
   return { facts, applyState };
 }
 

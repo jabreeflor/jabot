@@ -14,7 +14,7 @@
 //! having nothing to say about it — is stated in folder settings, not in the
 //! sidebar row (folders-and-auth.md).
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   ChevronDownIcon,
@@ -45,6 +45,7 @@ export function FolderList({
   folders,
   unfolderedThreads = [],
   harnesses = [],
+  revealThread = null,
   selection,
   leavingThreadIds = [],
   unreadThreadIds,
@@ -59,6 +60,9 @@ export function FolderList({
   unfolderedThreads?: readonly ThreadSummary[];
   /** Harness catalog for thread badge labels & accents (JAB-019). */
   harnesses?: readonly HarnessCard[];
+  /** Newly created, branched, or restored thread whose destination group must
+      expand automatically if currently collapsed (JAB-017). */
+  revealThread?: ThreadSummary | null;
   selection: Selection;
   /** Rows on their way out — animated, then dropped by the caller. */
   leavingThreadIds?: readonly string[];
@@ -80,6 +84,21 @@ export function FolderList({
   ) => void;
 }) {
   const [collapsed, setCollapsed] = useState<readonly string[]>([]);
+  const lastRevealed = useRef<ThreadSummary | null>(null);
+
+  // Expanding the destination group on create, branch, or restore guarantees
+  // the newly visible row is never hidden behind a collapsed No folder or
+  // registered folder header (JAB-017).
+  useEffect(() => {
+    if (!revealThread || lastRevealed.current === revealThread) return;
+    lastRevealed.current = revealThread;
+    const groupId = revealThread.folderId ?? UNFOLDERED_GROUP_ID;
+    setCollapsed((current) =>
+      current.includes(groupId)
+        ? current.filter((id) => id !== groupId)
+        : current,
+    );
+  }, [revealThread]);
   const selectedThreadId =
     selection.view === "thread" ? selection.threadId : null;
   const unfolderedOpen = !collapsed.includes(UNFOLDERED_GROUP_ID);

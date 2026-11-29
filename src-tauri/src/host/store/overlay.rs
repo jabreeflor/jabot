@@ -152,22 +152,23 @@ pub fn list_archived_threads(conn: &Connection) -> Result<Vec<ThreadRow>, StoreE
 }
 
 /// Record that a harness participated in a thread (JAB-019). Idempotent:
-/// repeating the same harness keeps its original `first_seen_at`.
+/// repeating the same harness keeps its original `first_seen_at`. Returns
+/// `true` when a newly participating harness was added.
 pub fn record_thread_harness(
     conn: &Connection,
     thread_id: &str,
     harness_id: &str,
-) -> Result<(), StoreError> {
+) -> Result<bool, StoreError> {
     let trimmed = harness_id.trim();
     if trimmed.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
-    conn.execute(
+    let changed = conn.execute(
         "INSERT OR IGNORE INTO thread_harnesses (thread_id, harness_id, first_seen_at)
          VALUES (?1, ?2, ?3)",
         params![thread_id, trimmed, now_utc()],
     )?;
-    Ok(())
+    Ok(changed > 0)
 }
 
 /// Participating harnesses for a thread, in deterministic first-seen order

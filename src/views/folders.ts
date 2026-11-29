@@ -12,15 +12,18 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type {
-  FolderListResult,
-  FolderRegisterParams,
-  FolderThreadView,
-  FolderUpdateParams,
-  FolderView,
-  HostClient,
-  ThreadOverlayState,
-  ThreadStateResult,
+import {
+  INBOX_RESURFACE,
+  THREAD_CHANGED,
+  type FolderListResult,
+  type FolderRegisterParams,
+  type FolderThreadView,
+  type FolderUpdateParams,
+  type FolderView,
+  type HostClient,
+  type ThreadChangedParams,
+  type ThreadOverlayState,
+  type ThreadStateResult,
 } from "../host";
 import type {
   FolderWithThreads,
@@ -199,6 +202,25 @@ export function useFolders(client: HostClient | null): RegisteredFolders {
   }, [client, generation]);
 
   const reload = useCallback(() => setGeneration((n) => n + 1), []);
+
+  // Keep open rails live when the host creates a thread (e.g., Chief spawning
+  // a code session or another client opening one) or changes participating
+  // harnesses/bots via handoffs (JAB-017, JAB-018, JAB-019).
+  useEffect(() => {
+    if (!client || typeof client.onNotification !== "function") return;
+    try {
+      return client.onNotification((notification) => {
+        if (
+          notification.method === THREAD_CHANGED ||
+          notification.method === INBOX_RESURFACE
+        ) {
+          reload();
+        }
+      });
+    } catch {
+      return;
+    }
+  }, [client, reload]);
 
   const register = useCallback(
     async (params: FolderRegisterParams) => {
@@ -442,6 +464,23 @@ export function useHostThread(
   known: boolean,
 ): ThreadSummary | null {
   const [thread, setThread] = useState<ThreadSummary | null>(null);
+  const [refreshEpoch, setRefreshEpoch] = useState(0);
+
+  useEffect(() => {
+    if (!client || !threadId || known) return;
+    if (typeof client.onNotification !== "function") return;
+    try {
+      return client.onNotification((notification) => {
+        if (notification.method !== THREAD_CHANGED) return;
+        const params = notification.params as ThreadChangedParams | undefined;
+        if (params?.threadId === threadId) {
+          setRefreshEpoch((n) => n + 1);
+        }
+      });
+    } catch {
+      return;
+    }
+  }, [client, threadId, known]);
 
   useEffect(() => {
     // Nothing to ask about, or the folder list already has it.
@@ -470,7 +509,7 @@ export function useHostThread(
     return () => {
       cancelled = true;
     };
-  }, [client, threadId, known]);
+  }, [client, threadId, known, refreshEpoch]);
 
   return thread;
 }

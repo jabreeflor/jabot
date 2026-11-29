@@ -349,7 +349,7 @@ impl Store {
         &self,
         thread_id: &str,
         harness_id: &str,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         overlay::record_thread_harness(&self.conn, thread_id, harness_id)
     }
 

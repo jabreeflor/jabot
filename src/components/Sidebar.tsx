@@ -192,14 +192,16 @@ export function Sidebar({
     useState<ThreadFilterState>(EMPTY_THREAD_FILTERS);
   const filtersActive = hasActiveFilters(filters);
   const filterBadgeCount = activeFilterCount(filters);
-  const lastHandledCreatedId = useRef<string | null>(null);
+  const lastHandledCreated = useRef<ThreadSummary | null>(null);
+  const filterToggleRef = useRef<HTMLButtonElement | null>(null);
 
-  // Never silently hide a newly created thread behind stale filters or search
-  // (JAB-017, JAB-018): clear only the filters that conflict with it.
+  // Never silently hide a newly created or restored thread behind stale
+  // filters or search (JAB-017, JAB-018): clear only the filters that conflict
+  // with it against the post-action unread state.
   useEffect(() => {
     if (!lastCreatedThread) return;
-    if (lastHandledCreatedId.current === lastCreatedThread.id) return;
-    lastHandledCreatedId.current = lastCreatedThread.id;
+    if (lastHandledCreated.current === lastCreatedThread) return;
+    lastHandledCreated.current = lastCreatedThread;
     setFilters((current) =>
       clearConflictingFilters(current, lastCreatedThread, unreadThreadIds),
     );
@@ -283,9 +285,12 @@ export function Sidebar({
     knownThreadIds.has(selection.threadId) &&
     !visibleThreadIds.has(selection.threadId);
 
-  function resetAllFilters() {
+  function resetAllFilters(restoreFocus = false) {
     setFilters(EMPTY_THREAD_FILTERS);
     setQuery("");
+    if (restoreFocus) {
+      filterToggleRef.current?.focus();
+    }
   }
   const railRef = useRef<HTMLElement>(null);
   // After a hide click the pointer is still on the toggle. Peeking from
@@ -517,6 +522,7 @@ export function Sidebar({
               <div className="section-header section-header-code">
                 <span>Code</span>
                 <button
+                  ref={filterToggleRef}
                   type="button"
                   className={
                     filtersActive || filtersOpen
@@ -558,8 +564,9 @@ export function Sidebar({
                 open={filtersOpen}
                 filters={filters}
                 facets={facets}
+                returnFocusRef={filterToggleRef}
                 onChange={setFilters}
-                onReset={resetAllFilters}
+                onReset={() => resetAllFilters(false)}
               />
 
               {selectedHiddenByFilter && (
@@ -568,7 +575,7 @@ export function Sidebar({
                   <button
                     type="button"
                     className="filter-hidden-show"
-                    onClick={resetAllFilters}
+                    onClick={() => resetAllFilters(true)}
                   >
                     Show all
                   </button>
@@ -579,6 +586,7 @@ export function Sidebar({
                 folders={visibleFolders}
                 unfolderedThreads={visibleUnfoldered}
                 harnesses={harnesses}
+                revealThread={lastCreatedThread}
                 selection={selection}
                 leavingThreadIds={leavingThreadIds}
                 unreadThreadIds={unreadThreadIds}
@@ -605,7 +613,7 @@ export function Sidebar({
                     <button
                       type="button"
                       className="filter-empty-reset"
-                      onClick={resetAllFilters}
+                      onClick={() => resetAllFilters(true)}
                     >
                       Reset filters
                     </button>

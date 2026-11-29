@@ -80,17 +80,18 @@ pub use protocol::{
     PromptMode, QueuedPromptView, RequestId, ResumeOutcome, ResurfaceReason, RpcError,
     ScheduleCreateParams, ScheduleFireView, ScheduleListResult, ScheduleRefParams,
     ScheduleRemoveResult, ScheduleRunResult, ScheduleUpdateParams, ScheduleView, StoreStatus,
-    SupervisorStatusResult, ThreadResumeResult, ThreadStateResult, ThreadTranscriptParams,
-    ThreadTranscriptResult, ToolCardView, ToolConnectResult, ToolConnectionStatus,
-    ToolDisconnectResult, ToolListResult, ToolRefParams, ToolTransport, TranscriptEventView,
-    CLIENT_METHODS, CREW_CREATE, CREW_DRAFT, CREW_DRAFTS, CREW_DRAFT_DISMISS, CREW_DRAFT_GET,
-    CREW_DRAFT_SAVE, CREW_LIST, CREW_REMOVE, CREW_THREAD, CREW_UPDATE, FOLDER_FORGET, FOLDER_LIST,
-    FOLDER_REGISTER, FOLDER_UPDATE, GITHUB_LOGIN, GITHUB_STATUS, HARNESS_DOCTOR, HARNESS_LIST,
-    HOST_HEALTH, HOST_HELLO, HOST_NOTIFICATIONS, INBOX_LIST, INBOX_RESURFACE, JSONRPC_VERSION,
-    PERMISSION_ASK, PERMISSION_PENDING, PERMISSION_REPLY, PERMISSION_RESOLVED, PROTOCOL_VERSION,
-    SESSION_CANCEL, SESSION_PROMPT, SESSION_UPDATE, SUPERVISOR_STATUS, THREAD_ARCHIVE,
-    THREAD_BRANCH, THREAD_DELETE, THREAD_FOLD, THREAD_OPEN, THREAD_REOPEN, THREAD_RESUME,
-    THREAD_SET_MODEL, THREAD_STATE, THREAD_TRANSCRIPT, TOOLS_CONNECT, TOOLS_DISCONNECT, TOOLS_LIST,
+    SupervisorStatusResult, ThreadChangedParams, ThreadResumeResult, ThreadStateResult,
+    ThreadTranscriptParams, ThreadTranscriptResult, ToolCardView, ToolConnectResult,
+    ToolConnectionStatus, ToolDisconnectResult, ToolListResult, ToolRefParams, ToolTransport,
+    TranscriptEventView, CLIENT_METHODS, CREW_CREATE, CREW_DRAFT, CREW_DRAFTS, CREW_DRAFT_DISMISS,
+    CREW_DRAFT_GET, CREW_DRAFT_SAVE, CREW_LIST, CREW_REMOVE, CREW_THREAD, CREW_UPDATE,
+    FOLDER_FORGET, FOLDER_LIST, FOLDER_REGISTER, FOLDER_UPDATE, GITHUB_LOGIN, GITHUB_STATUS,
+    HARNESS_DOCTOR, HARNESS_LIST, HOST_HEALTH, HOST_HELLO, HOST_NOTIFICATIONS, INBOX_LIST,
+    INBOX_RESURFACE, JSONRPC_VERSION, PERMISSION_ASK, PERMISSION_PENDING, PERMISSION_REPLY,
+    PERMISSION_RESOLVED, PROTOCOL_VERSION, SESSION_CANCEL, SESSION_PROMPT, SESSION_UPDATE,
+    SUPERVISOR_STATUS, THREAD_ARCHIVE, THREAD_BRANCH, THREAD_CHANGED, THREAD_DELETE, THREAD_FOLD,
+    THREAD_OPEN, THREAD_REOPEN, THREAD_RESUME, THREAD_SET_MODEL, THREAD_STATE, THREAD_TRANSCRIPT,
+    TOOLS_CONNECT, TOOLS_DISCONNECT, TOOLS_LIST,
 };
 /// Structured questions and plan decisions (#298).
 #[allow(unused_imports)]
@@ -719,6 +720,28 @@ impl HostSession {
         let params = serde_json::to_value(params).expect("notification params serialize");
         self.outbound
             .push_back(JsonRpcNotification::new(method, Some(params)));
+    }
+
+    /// Announce a host-side thread creation, lifecycle change, handoff, or
+    /// participating-harness addition so open rails and headers refresh live
+    /// without a reload (JAB-017, JAB-019).
+    pub(crate) fn notify_thread_changed(
+        &mut self,
+        thread_id: &str,
+        kind: &str,
+        folder_id: Option<&str>,
+        bot_id: Option<&str>,
+    ) {
+        self.push_unlogged(
+            protocol::THREAD_CHANGED,
+            ThreadChangedParams {
+                host_id: self.identity.host_id.clone(),
+                thread_id: thread_id.to_string(),
+                kind: kind.to_string(),
+                folder_id: folder_id.map(str::to_string),
+                bot_id: bot_id.map(str::to_string),
+            },
+        );
     }
 
     fn push_logged<T: serde::Serialize>(&mut self, thread_id: &str, method: &str, params: T) {

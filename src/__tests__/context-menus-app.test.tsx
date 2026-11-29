@@ -147,6 +147,7 @@ function stateOf(threadId: string, title: string): ThreadStateResult {
 
 describe("context menus on host-owned rows", () => {
   let threads: FolderThreadView[];
+  let archivedThreads: FolderThreadView[];
   let bots: BotView[];
   let events: InboxEventView[];
   /** The complete thread → bot map `inbox/list` answers with (JAB-007). */
@@ -164,6 +165,8 @@ describe("context menus on host-owned rows", () => {
   const inbox = vi.fn<() => Promise<InboxListResult>>();
   const markThreadRead = vi.fn();
   const renameThread = vi.fn();
+  const archiveThread = vi.fn();
+  const reopenThread = vi.fn();
   const deleteThread = vi.fn();
   const pinBot = vi.fn();
   const replacePinnedBot = vi.fn();
@@ -180,6 +183,8 @@ describe("context menus on host-owned rows", () => {
       inbox,
       markThreadRead,
       renameThread,
+      archiveThread,
+      reopenThread,
       deleteThread,
       pinBot,
       replacePinnedBot,
@@ -219,6 +224,7 @@ describe("context menus on host-owned rows", () => {
       thread("t-auth", "Auth migration", "grok"),
       thread("t-docs", "Docs pass"),
     ];
+    archivedThreads = [];
     bots = [
       bot("chief", "Chief"),
       bot("grok", "Grok", { pinnedOrder: 0, unread: 1 }),
@@ -238,6 +244,8 @@ describe("context menus on host-owned rows", () => {
       inbox,
       markThreadRead,
       renameThread,
+      archiveThread,
+      reopenThread,
       deleteThread,
       pinBot,
       replacePinnedBot,
@@ -252,6 +260,7 @@ describe("context menus on host-owned rows", () => {
           staleList ? threads : threads.filter((t) => !deleted.has(t.threadId)),
         ),
       ],
+      archivedThreads,
     }));
     listCrew.mockImplementation(async () => ({
       bots,
@@ -290,6 +299,49 @@ describe("context menus on host-owned rows", () => {
           t.threadId === threadId ? { ...t, title } : t,
         );
         return stateOf(threadId, title);
+      },
+    );
+    archiveThread.mockImplementation(
+      async ({ threadId }: { threadId: string }) => {
+        const found = threads.find((t) => t.threadId === threadId);
+        threads = threads.filter((t) => t.threadId !== threadId);
+        if (found) {
+          archivedThreads = [
+            { ...found, state: "archived" },
+            ...archivedThreads.filter((t) => t.threadId !== threadId),
+          ];
+        }
+        // Host withdraws pending asks on archive.
+        asks = asks.filter((a) => a.threadId !== threadId);
+        return {
+          ...stateOf(threadId, found?.title ?? threadId),
+          state: "archived",
+          unread: events.filter((e) => e.threadId === threadId && !e.readAt)
+            .length,
+        };
+      },
+    );
+    reopenThread.mockImplementation(
+      async ({ threadId }: { threadId: string }) => {
+        const found = archivedThreads.find((t) => t.threadId === threadId);
+        archivedThreads = archivedThreads.filter(
+          (t) => t.threadId !== threadId,
+        );
+        if (found) {
+          threads = [
+            { ...found, state: "active" },
+            ...threads.filter((t) => t.threadId !== threadId),
+          ];
+        }
+        // Host clears the thread's unread inbox events on thread/reopen.
+        events = events.map((e) =>
+          e.threadId === threadId ? { ...e, readAt: "now" } : e,
+        );
+        return {
+          ...stateOf(threadId, found?.title ?? threadId),
+          state: "active",
+          unread: 0,
+        };
       },
     );
     deleteThread.mockImplementation(
@@ -975,6 +1027,85 @@ describe("context menus on host-owned rows", () => {
         within(dialog).getByRole("button", { name: "Cancel" }),
       );
       expect(target).toHaveFocus();
+    });
+  });
+
+  it("reconciles unread state on Archive and Unarchive and clears stale Unread filter on restore (JAB-018)", async () => {
+    archivedThreads = [
+      {
+        threadId: "t-pr-archived",
+        folderId: "f-jabot",
+        harnessId: "claude",
+        title: "PR check failure thread",
+        state: "archived",
+        foldPolicy: "default",
+        runState: "succeeded",
+      },
+    ];
+    events = [
+      ...events,
+      {
+        id: "ev-pr-1",
+        threadId: "t-pr-archived",
+        threadTitle: "PR check failure thread",
+        threadState: "archived",
+        kind: "pr",
+        title: "CI failed on #42",
+        summary: "Checks failing",
+        payload: {
+          prId: "pr-42",
+          repo: "jabreeflor/jabot",
+          number: 42,
+          event: "checks_failed",
+        },
+        createdAt: "2026-11-29T01:00:00Z",
+      },
+    ];
+
+    await renderApp();
+
+    // 1. Archiving an active thread triggers inbox snapshot reconciliation.
+    const inboxCallsBeforeArchive = inbox.mock.calls.length;
+    await userEvent.pointer({
+      keys: "[MouseRight]",
+      target: row(/Docs pass/),
+    });
+    await userEvent.click(screen.getByRole("menuitem", { name: "Archive" }));
+    await waitFor(() => {
+      expect(archiveThread).toHaveBeenCalledWith({ threadId: "t-docs" });
+      expect(inbox.mock.calls.length).toBeGreaterThan(inboxCallsBeforeArchive);
+    }, SETTLE);
+
+    // 2. Filter by Archived + Unread -> shows the archived thread with its unread PR card.
+    await userEvent.click(screen.getByRole("button", { name: "Filters" }));
+    const bar = screen.getByRole("region", { name: "Thread filters" });
+    await userEvent.click(
+      within(bar).getByRole("button", { name: /Archived/ }),
+    );
+    await userEvent.click(within(bar).getByRole("button", { name: /Unread/ }));
+
+    const archivedPrRow = await screen.findByRole("button", {
+      name: /PR check failure thread, .*unread/,
+    });
+    expect(archivedPrRow).toBeVisible();
+
+    // 3. Unarchive it: host clears its unread PR notification (`unread: 0`),
+    // so BOTH Archived and Unread filters clear against post-action state, the
+    // restored row stays visible, and its unread dot is gone!
+    await userEvent.pointer({
+      keys: "[MouseRight]",
+      target: archivedPrRow,
+    });
+    await userEvent.click(screen.getByRole("menuitem", { name: "Unarchive" }));
+
+    await waitFor(() => {
+      expect(reopenThread).toHaveBeenCalledWith({ threadId: "t-pr-archived" });
+      const restored = screen.getByRole("button", {
+        name: /PR check failure thread/,
+      });
+      expect(restored).toBeVisible();
+      expect(restored).not.toHaveAccessibleName(/unread/);
+      expect(restored.querySelector(".unread-dot")).toBeNull();
     });
   });
 });

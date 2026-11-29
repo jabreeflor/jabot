@@ -2,7 +2,14 @@
  * Thread visibility (JAB-017), five side-rail filters (JAB-018), and
  * participating harness display (JAB-019).
  */
-import { render, screen, within } from "@testing-library/react";
+import {
+  act,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -25,13 +32,22 @@ import {
 import type {
   Bot,
   FolderWithThreads,
+  HarnessCard,
   HostTarget,
   Selection,
   ThreadSummary,
 } from "../components/types";
-import { ChatView } from "../views/ChatView";
+import {
+  THREAD_CHANGED,
+  type FolderListResult,
+  type HostClient,
+  type JsonRpcNotification,
+  type ThreadStateResult,
+} from "../host";
+import { ChatView, LiveChatView } from "../views/ChatView";
+import { useFolders } from "../views/folders";
 import { HARNESSES } from "../views/mock-host";
-import { ThreadView } from "../views/ThreadView";
+import { LiveThreadView, ThreadView } from "../views/ThreadView";
 
 const BOTS: Bot[] = [
   {
@@ -228,6 +244,81 @@ describe("JAB-017: unfoldered thread visibility in side rail", () => {
 
     expect(
       screen.getByText(/No folders yet\. Add one to start a code thread/),
+    ).toBeInTheDocument();
+  });
+
+  it("expands a collapsed No folder group or registered folder on create, branch, and restore", async () => {
+    const { rerender, props } = renderSidebar();
+
+    // Collapse "No folder" first
+    const noFolderToggle = screen.getByRole("button", { name: /^No folder/ });
+    await userEvent.click(noFolderToggle);
+    expect(noFolderToggle).toHaveAttribute("aria-expanded", "false");
+    expect(
+      screen.queryByRole("button", { name: /heyyy/ }),
+    ).not.toBeInTheDocument();
+
+    // Create a new folderless thread -> No folder expands automatically
+    const createdQuick: ThreadSummary = {
+      id: "t-new-quick",
+      folderId: null,
+      botId: null,
+      botIds: [],
+      harnessId: "claude",
+      harnesses: ["claude"],
+      title: "Fresh scratch chat",
+      state: "active",
+      foldPolicy: "default",
+      runState: "queued",
+    };
+    rerender(
+      <Sidebar
+        {...props}
+        unfolderedThreads={[createdQuick, ...UNFOLDERED]}
+        lastCreatedThread={createdQuick}
+        selection={{ view: "thread", threadId: createdQuick.id }}
+      />,
+    );
+    expect(screen.getByRole("button", { name: /^No folder/ })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(
+      screen.getByRole("button", { name: /Fresh scratch chat/ }),
+    ).toBeInTheDocument();
+
+    // Collapse registered folder "jabot-app" and restore an archived thread into it
+    const folderToggle = screen.getByRole("button", { name: /^jabot-app/ });
+    await userEvent.click(folderToggle);
+    expect(folderToggle).toHaveAttribute("aria-expanded", "false");
+    expect(
+      screen.queryByRole("button", { name: /Auth migration/ }),
+    ).not.toBeInTheDocument();
+
+    const restoredFolderThread: ThreadSummary = {
+      ...ARCHIVED[0],
+      state: "active",
+    };
+    const nextFolders = FOLDERS.map((f) =>
+      f.id === "jabot-app"
+        ? { ...f, threads: [restoredFolderThread, ...f.threads] }
+        : f,
+    );
+    rerender(
+      <Sidebar
+        {...props}
+        folders={nextFolders}
+        archivedThreads={ARCHIVED.slice(1)}
+        lastCreatedThread={restoredFolderThread}
+        selection={{ view: "thread", threadId: restoredFolderThread.id }}
+      />,
+    );
+    expect(screen.getByRole("button", { name: /^jabot-app/ })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(
+      screen.getByRole("button", { name: /Bump dependencies/ }),
     ).toBeInTheDocument();
   });
 });
@@ -530,5 +621,304 @@ describe("JAB-019: participating harnesses on rail rows and thread headers", () 
       <HarnessChipGroup harnessIds={[]} harnesses={HARNESSES} />,
     );
     expect(container).toBeEmptyDOMElement();
+  });
+
+  it("uses persisted standing-thread harnesses in LiveChatView even after changing a bot's default harness", async () => {
+    const fakeAcp: HarnessCard = {
+      ...HARNESSES[0],
+      id: "fake-acp",
+      label: "Fake ACP",
+      accent: "var(--h-codex)",
+    };
+    const catalog: HarnessCard[] = [...HARNESSES, fakeAcp];
+    // Chief's default harness was changed from Fake ACP to Codex, while its
+    // persisted standing thread still only ran on Fake ACP.
+    const chiefUpdatedDefault: Bot = {
+      ...BOTS[0],
+      harnessId: "codex",
+    };
+
+    const listeners: Array<(n: JsonRpcNotification) => void> = [];
+    let currentThread: ThreadStateResult = {
+      threadId: "bot-chief",
+      title: "Chief",
+      state: "active",
+      foldPolicy: "default",
+      cwd: "/tmp/chief",
+      harnessId: "fake-acp",
+      harnesses: ["fake-acp"],
+      botId: "chief",
+      process: {
+        connected: false,
+        acpState: "idle",
+        pendingPermissions: 0,
+        resumable: false,
+      },
+      runs: [],
+      unread: 0,
+    };
+    const client = {
+      botThread: vi.fn(async () => currentThread),
+      threadTranscript: vi.fn(async () => ({
+        threadId: "bot-chief",
+        headSeq: 0,
+        events: [],
+        truncated: false,
+        queued: [],
+      })),
+      pendingPermissions: vi.fn(async () => ({ requests: [] })),
+      pendingInteractions: vi.fn(async () => ({ requests: [] })),
+      onNotification: vi.fn((fn: (n: JsonRpcNotification) => void) => {
+        listeners.push(fn);
+        return () => {};
+      }),
+    } as unknown as HostClient;
+
+    render(
+      <LiveChatView
+        client={client}
+        bot={chiefUpdatedDefault}
+        bots={[chiefUpdatedDefault, BOTS[1]]}
+        harnesses={catalog}
+        host={HOST}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Fake ACP")).toBeInTheDocument();
+    });
+    expect(screen.queryByText("Codex")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("group", { name: /Participating harnesses/ }),
+    ).not.toBeInTheDocument();
+
+    // When a host-side handoff later adds Claude to Chief's standing thread
+    // and emits thread/changed, the open header refreshes live without reload.
+    currentThread = {
+      ...currentThread,
+      harnesses: ["fake-acp", "claude"],
+    };
+    act(() => {
+      for (const listener of listeners) {
+        listener({
+          jsonrpc: "2.0",
+          method: THREAD_CHANGED,
+          params: {
+            hostId: "local",
+            threadId: "bot-chief",
+            kind: "handoff",
+            botId: "chief",
+          },
+        });
+      }
+    });
+
+    await waitFor(() => {
+      const group = screen.getByRole("group", {
+        name: "Participating harnesses: Fake ACP, Claude Code",
+      });
+      expect(within(group).getByText("Fake ACP")).toBeInTheDocument();
+      expect(within(group).getByText("Claude Code")).toBeInTheDocument();
+    });
+    expect(screen.queryByText("Codex")).not.toBeInTheDocument();
+  });
+
+  it("refreshes open side rail folders and open thread headers on host thread/changed notifications", async () => {
+    const listeners: Array<(n: JsonRpcNotification) => void> = [];
+    let folderResponse: FolderListResult = {
+      folders: [
+        {
+          folderId: "f-demo",
+          name: "demo",
+          path: "/tmp/demo",
+          cwd: "/tmp/demo",
+          isGit: true,
+          filesToCopy: [],
+          sortOrder: 0,
+          threads: [],
+        },
+      ],
+      unfolderedThreads: [],
+      archivedThreads: [],
+    };
+    let threadStateResponse: ThreadStateResult = {
+      threadId: "t-live",
+      title: "Live thread",
+      state: "active",
+      foldPolicy: "default",
+      cwd: "/tmp/demo",
+      harnessId: "claude",
+      harnesses: ["claude"],
+      folderId: "f-demo",
+      process: {
+        connected: false,
+        acpState: "idle",
+        pendingPermissions: 0,
+        resumable: false,
+      },
+      runs: [],
+      unread: 0,
+    };
+
+    const client = {
+      listFolders: vi.fn(async () => folderResponse),
+      threadState: vi.fn(async () => threadStateResponse),
+      threadTranscript: vi.fn(async () => ({
+        threadId: "t-live",
+        headSeq: 0,
+        events: [],
+        truncated: false,
+        queued: [],
+      })),
+      pendingPermissions: vi.fn(async () => ({ requests: [] })),
+      pendingInteractions: vi.fn(async () => ({ requests: [] })),
+      onNotification: vi.fn((fn: (n: JsonRpcNotification) => void) => {
+        listeners.push(fn);
+        return () => {};
+      }),
+    } as unknown as HostClient;
+
+    const { result } = renderHook(() => useFolders(client));
+    await waitFor(() => {
+      expect(result.current.folders?.[0].threads).toHaveLength(0);
+    });
+
+    const summary: ThreadSummary = {
+      id: "t-live",
+      folderId: "f-demo",
+      botId: "code",
+      botIds: ["code"],
+      harnessId: "claude",
+      harnesses: ["claude"],
+      title: "Live thread",
+      state: "active",
+      foldPolicy: "default",
+      runState: null,
+    };
+    render(
+      <LiveThreadView
+        client={client}
+        thread={summary}
+        harnesses={HARNESSES}
+        host={HOST}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByText("Claude Code")).toBeInTheDocument();
+    });
+
+    // Host creates a Chief-spawned code thread and records Codex on t-live
+    folderResponse = {
+      ...folderResponse,
+      folders: [
+        {
+          ...folderResponse.folders[0],
+          threads: [
+            {
+              threadId: "code-chief-1",
+              folderId: "f-demo",
+              botId: "code",
+              botIds: ["code", "chief"],
+              harnessId: "codex",
+              harnesses: ["codex", "claude"],
+              title: "Chief spawned job",
+              state: "active",
+              foldPolicy: "default",
+            },
+          ],
+        },
+      ],
+    };
+    threadStateResponse = {
+      ...threadStateResponse,
+      harnesses: ["claude", "codex"],
+    };
+
+    act(() => {
+      for (const listener of listeners) {
+        listener({
+          jsonrpc: "2.0",
+          method: THREAD_CHANGED,
+          params: {
+            hostId: "local",
+            threadId: "t-live",
+            kind: "harnesses",
+            folderId: "f-demo",
+          },
+        });
+      }
+    });
+
+    await waitFor(() => {
+      expect(result.current.folders?.[0].threads[0]?.id).toBe("code-chief-1");
+      expect(result.current.folders?.[0].threads[0]?.harnesses).toEqual([
+        "codex",
+        "claude",
+      ]);
+      expect(result.current.folders?.[0].threads[0]?.botIds).toEqual([
+        "code",
+        "chief",
+      ]);
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByRole("group", {
+          name: "Participating harnesses: Claude Code, Codex",
+        }),
+      ).toBeInTheDocument();
+    });
+  });
+});
+
+describe("Keyboard focus preservation in side-rail filters", () => {
+  it("moves focus to a stable filter control on keyboard Reset and when removing active chips", async () => {
+    const user = userEvent.setup();
+    renderSidebar();
+
+    // Open filter panel and activate two filters
+    const filtersToggle = screen.getByRole("button", { name: "Filters" });
+    await user.click(filtersToggle);
+    const bar = screen.getByRole("region", { name: "Thread filters" });
+    const unreadToggle = within(bar).getByRole("button", { name: /Unread/ });
+    await user.click(unreadToggle);
+    await user.selectOptions(
+      within(bar).getByLabelText("Filter by harness"),
+      "claude",
+    );
+
+    // Removing the first of two chips by keyboard moves focus to the remaining chip
+    const removeUnreadChip = screen.getByRole("button", {
+      name: "Remove Unread filter",
+    });
+    removeUnreadChip.focus();
+    await user.keyboard("{Enter}");
+    const removeClaudeChip = screen.getByRole("button", {
+      name: "Remove Claude Code filter",
+    });
+    expect(document.activeElement).toBe(removeClaudeChip);
+
+    // Removing the LAST chip while panel is open moves focus to Unread toggle (not body)
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(unreadToggle);
+    expect(document.activeElement).not.toBe(document.body);
+
+    // Activating Reset by keyboard while panel is open moves focus to Unread toggle
+    await user.click(unreadToggle);
+    const resetBtn = screen.getByRole("button", { name: "Reset" });
+    resetBtn.focus();
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(unreadToggle);
+    expect(document.activeElement).not.toBe(document.body);
+
+    // Activating Reset by keyboard when the panel is collapsed moves focus to Filters toggle
+    await user.click(unreadToggle);
+    await user.click(
+      screen.getByRole("button", { name: "Filters (1 active)" }),
+    );
+    const collapsedReset = screen.getByRole("button", { name: "Reset" });
+    collapsedReset.focus();
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(filtersToggle);
+    expect(document.activeElement).not.toBe(document.body);
   });
 });

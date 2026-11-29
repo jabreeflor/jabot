@@ -7,10 +7,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { HostClient } from "../../src/host/client";
-import { FOLDER_SCRATCH } from "../../src/host/protocol";
+import { FOLDER_SCRATCH, THREAD_CHANGED } from "../../src/host/protocol";
 import { fakeAcpRuntime, HostdProcess } from "../support/hostd";
 
 const running: HostdProcess[] = [];
@@ -39,6 +39,15 @@ describe("folderless threads, archived listing, and participating harnesses", ()
 
     const first = await connectWithDataDir(dataDir);
     expect(first.hello.methods).toContain(FOLDER_SCRATCH);
+    expect(first.hello.notifications).toContain(THREAD_CHANGED);
+    const threadChangedEvents: Array<{ threadId?: string; kind?: string }> = [];
+    first.client.onNotification((n) => {
+      if (n.method === THREAD_CHANGED && n.params) {
+        threadChangedEvents.push(
+          n.params as { threadId?: string; kind?: string },
+        );
+      }
+    });
 
     const scratch = await first.client.scratchWorkspace();
     expect(scratch.path).toBeTruthy();
@@ -54,6 +63,11 @@ describe("folderless threads, archived listing, and participating harnesses", ()
       runtime: fakeAcpRuntime(),
     });
     expect(opened.harnesses).toEqual(["claude", "agy"]);
+    await vi.waitFor(() => {
+      expect(threadChangedEvents).toContainEqual(
+        expect.objectContaining({ threadId: "t-quick-e2e", kind: "opened" }),
+      );
+    });
 
     // 2. Standing bot thread stays out of unfolderedThreads
     const standing = await first.client.botThread({ botId: "chief" });
@@ -73,8 +87,16 @@ describe("folderless threads, archived listing, and participating harnesses", ()
     });
     expect(branched.harnesses).toEqual(["claude", "agy"]);
 
-    // 4. Archiving moves the branch into archivedThreads
+    // 4. Archiving moves the branch into archivedThreads and emits thread/changed
     await first.client.archiveThread({ threadId: branched.threadId });
+    await vi.waitFor(() => {
+      expect(threadChangedEvents).toContainEqual(
+        expect.objectContaining({
+          threadId: branched.threadId,
+          kind: "archived",
+        }),
+      );
+    });
 
     const beforeRestart = await first.client.listFolders();
     expect(beforeRestart.unfolderedThreads?.map((t) => t.threadId)).toEqual([
@@ -110,8 +132,22 @@ describe("folderless threads, archived listing, and participating harnesses", ()
       branched.threadId,
     ]);
 
-    // 6. Reopening an archived thread restores it to unfolderedThreads
+    // 6. Reopening an archived thread restores it to unfolderedThreads and emits thread/changed
+    const reopenedEvents: Array<{ threadId?: string; kind?: string }> = [];
+    second.client.onNotification((n) => {
+      if (n.method === THREAD_CHANGED && n.params) {
+        reopenedEvents.push(n.params as { threadId?: string; kind?: string });
+      }
+    });
     await second.client.reopenThread({ threadId: branched.threadId });
+    await vi.waitFor(() => {
+      expect(reopenedEvents).toContainEqual(
+        expect.objectContaining({
+          threadId: branched.threadId,
+          kind: "reopened",
+        }),
+      );
+    });
     const afterReopen = await second.client.listFolders();
     expect(
       afterReopen.unfolderedThreads?.map((t) => t.threadId).sort(),

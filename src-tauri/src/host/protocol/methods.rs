@@ -210,6 +210,11 @@ pub const CLIENT_METHODS: &[&str] = &[
 /// the sidebar. This is the honest half: the Inbox changed (#25).
 pub const INBOX_EVENT: &str = "inbox/event";
 
+/// A thread was created, updated, or gained participating harnesses/handoffs
+/// (JAB-017, JAB-019). Host-wide hint so open side rails and headers refresh
+/// without waiting for a reload.
+pub const THREAD_CHANGED: &str = "thread/changed";
+
 pub const HOST_NOTIFICATIONS: &[&str] = &[
     SESSION_UPDATE,
     PERMISSION_ASK,
@@ -217,6 +222,7 @@ pub const HOST_NOTIFICATIONS: &[&str] = &[
     INBOX_RESURFACE,
     INBOX_EVENT,
     CREW_DRAFT,
+    THREAD_CHANGED,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2603,6 +2609,20 @@ pub struct CrewDraftEventParams {
     pub source_bot_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_thread_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<String>,
+}
+
+/// Host-wide hint that a thread was opened, mutated, or changed harness/bot
+/// participation (JAB-017, JAB-019).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadChangedParams {
+    pub host_id: String,
+    pub thread_id: String,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bot_id: Option<String>,
 }
