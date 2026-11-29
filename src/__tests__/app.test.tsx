@@ -102,11 +102,12 @@ describe("App", () => {
       "true",
     );
 
-    await userEvent.click(screen.getByRole("tab", { name: "Devices" }));
-    expect(screen.getByRole("tab", { name: "Devices" })).toHaveAttribute(
-      "aria-selected",
-      "true",
+    await userEvent.click(
+      screen.getByRole("tab", { name: "Devices & remote" }),
     );
+    expect(
+      screen.getByRole("tab", { name: "Devices & remote" }),
+    ).toHaveAttribute("aria-selected", "true");
     expect(screen.queryByLabelText(/Go quiet after/)).toBeNull();
   });
 

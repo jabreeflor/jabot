@@ -21,6 +21,19 @@ export interface HostTarget {
   ips: string[];
 }
 export const HOST_TARGETS = "host/targets";
+/** Whether the last Tailscale probe found a running tailnet. `checking` until
+    the first probe finishes; `unavailable` covers a missing CLI, a stopped
+    daemon, and an expired login alike — all of them mean local-only. */
+export type TailscaleState = "checking" | "running" | "unavailable";
+export interface HostTargetsParams {
+  /** Every peer on the tailnet, opted in or not — Settings' opt-in list. */
+  all?: boolean;
+}
+export interface HostTargetsResult {
+  targets: HostTarget[];
+  refreshing: boolean;
+  tailscale?: TailscaleState;
+}
 export const HOST_HEALTH = "host/health";
 /**
  * Synthesized by the Vite live bridge (`scripts/dev/host-bridge.ts`) when the

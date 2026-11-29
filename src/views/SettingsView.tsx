@@ -22,25 +22,65 @@
 //! Devices sit on a tab rather than a CODE row because pairing is a fact
 //! about this Mac, not about a thread. Revoke is the answer to "my phone was
 //! stolen"; burying it under Schedules made it look like a daily surface.
+//!
+//! Readability (JAB-010): three tabs, each a short stack of titled groups.
+//! A group is a card of aligned rows — the label and one plain sentence on
+//! the left, the control on the right — so the page scans as a list of
+//! decisions rather than a wall of prose. Secondary copy is `--dim`, never
+//! `--faint`: the lighter grey misses AA on the light theme's paper.
+//!
+//! Harnesses & defaults (JAB-021) is where each engine's New Chat starting
+//! point lives: model, effort, permission mode — only the ones that harness
+//! supports, from the host's catalog. Devices & remote (JAB-023) lists the
+//! Tailscale machines the host can see, to opt in to New Chat's host picker.
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 
+import { HarnessMark } from "../components/HarnessIcon";
+import { targetAddress } from "../components/HostPicker";
+import { MonitorIcon } from "../components/Icon";
+import { Select } from "../components/Select";
+import { PLAYFUL } from "../components/Greeting";
+import {
+  YOLO,
+  defaultModelOptions,
+  effortOptions,
+  hasEffort,
+  hasPermissionChoice,
+  modelAvailable,
+  nextHarnessDefaults,
+  permissionOptions,
+  retiredModel,
+} from "../components/sessionControls";
 import { Tabs, tabButtonId, type TabSpec } from "../components/Tabs";
 import type {
   FoldPolicy,
+  HarnessDefault,
+  HostTarget,
   PairedDeviceView,
+  SettingsSetParams,
   SettingsView as HostSettings,
+  TailscaleState,
 } from "../host";
 import type { HarnessCard } from "../components/types";
 import { type ThemePreference, useTheme } from "../theme";
 import { DevicesView } from "./DevicesView";
 
-type SettingsTab = "general" | "devices";
+type SettingsTab = "general" | "harnesses" | "remote";
 
 const TABS: readonly TabSpec<SettingsTab>[] = [
   { id: "general", label: "General" },
-  { id: "devices", label: "Devices" },
+  { id: "harnesses", label: "Harnesses & defaults" },
+  { id: "remote", label: "Devices & remote" },
 ];
+
+const SUBTITLES: Record<SettingsTab, string> = {
+  general: "How JaBot looks, and what it does when you are not watching.",
+  harnesses:
+    "Which engines New Chat offers, and what each new session starts with.",
+  remote:
+    "Machines that can run your sessions, and devices paired with this Mac.",
+};
 
 /** Dark / Light / Match system. The stored value is the preference, not the
     resolved palette — "system" still has to mean something on the next launch. */
@@ -49,16 +89,8 @@ const APPEARANCES: ReadonlyArray<{
   label: string;
   detail: string;
 }> = [
-  {
-    id: "dark",
-    label: "Dark",
-    detail: "The shipped graphite palette",
-  },
-  {
-    id: "light",
-    label: "Light",
-    detail: "A cream-paper reading surface",
-  },
+  { id: "dark", label: "Dark", detail: "The shipped graphite palette" },
+  { id: "light", label: "Light", detail: "A cream-paper reading surface" },
   {
     id: "system",
     label: "Match system",
@@ -88,11 +120,22 @@ const POLICIES: ReadonlyArray<{
   },
 ];
 
+/** What Settings needs from `useHostTargets`. */
+export interface SettingsTargets {
+  targets: readonly HostTarget[];
+  tailscale: TailscaleState;
+  refreshing?: boolean;
+  reload?: () => void;
+}
+
+type Save = (patch: SettingsSetParams) => Promise<unknown>;
+
 export function SettingsView({
   settings,
   harnesses = [],
   error,
   onSave,
+  hostTargets,
   onRunSetup,
   devices,
   devicesError,
@@ -103,11 +146,9 @@ export function SettingsView({
   settings: HostSettings | null;
   harnesses?: readonly HarnessCard[];
   error?: string | null;
-  onSave: (patch: {
-    disabledHarnessIds?: string[];
-    idleTimeoutMs?: number;
-    defaultFoldPolicy?: FoldPolicy;
-  }) => Promise<unknown>;
+  onSave: Save;
+  /** `host/targets` with every peer. Absent in a preview build. */
+  hostTargets?: SettingsTargets;
   /** Re-enter the first-run takeover without wiping the stored profile. */
   onRunSetup?: () => void;
   /** `null` until the host answers. The console is always in a real list. */
@@ -118,92 +159,11 @@ export function SettingsView({
   onRevokeDevice: (deviceId: string) => Promise<unknown>;
 }) {
   const [tab, setTab] = useState<SettingsTab>("general");
-
-  return (
-    <div className="view">
-      <div className="page-scroll">
-        <div className="page">
-          <div className="page-top">
-            <h1>Settings</h1>
-            <p>
-              {tab === "devices"
-                ? "Everything paired with this Mac. A device can answer permission prompts and read your Inbox — revoking one cuts it off immediately, including a connection it already has open."
-                : "How JaBot looks, and what it does when you are not watching"}
-            </p>
-          </div>
-
-          <Tabs
-            label="Settings section"
-            panelId="settings-panel"
-            tabs={TABS}
-            value={tab}
-            onChange={setTab}
-          />
-
-          <div
-            id="settings-panel"
-            role="tabpanel"
-            aria-labelledby={tabButtonId("settings-panel", tab)}
-          >
-            {tab === "general" ? (
-              <GeneralSettings
-                settings={settings}
-                harnesses={harnesses}
-                error={error}
-                onSave={onSave}
-                onRunSetup={onRunSetup}
-              />
-            ) : (
-              <DevicesView
-                embedded
-                devices={devices}
-                error={devicesError}
-                onReload={onReloadDevices}
-                onRevoke={onRevokeDevice}
-              />
-            )}
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function GeneralSettings({
-  settings,
-  harnesses,
-  error,
-  onSave,
-  onRunSetup,
-}: {
-  settings: HostSettings | null;
-  harnesses: readonly HarnessCard[];
-  error?: string | null;
-  onSave: (patch: {
-    disabledHarnessIds?: string[];
-    idleTimeoutMs?: number;
-    defaultFoldPolicy?: FoldPolicy;
-  }) => Promise<unknown>;
-  onRunSetup?: () => void;
-}) {
-  const [minutes, setMinutes] = useState("");
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
 
-  // Seeded from the host, and re-seeded when it answers again: a save returns
-  // the whole view, and the field has to show what was actually stored rather
-  // than what was typed at it.
-  useEffect(() => {
-    if (settings)
-      setMinutes(String(Math.round(settings.idleTimeoutMs / 60_000)));
-  }, [settings]);
-
-  async function send(patch: {
-    disabledHarnessIds?: string[];
-    idleTimeoutMs?: number;
-    defaultFoldPolicy?: FoldPolicy;
-  }) {
+  async function send(patch: SettingsSetParams) {
     setSaving(true);
     setSaveError(null);
     setSaved(false);
@@ -221,66 +181,305 @@ function GeneralSettings({
   }
 
   return (
-    <>
-      <AppearanceSettings />
+    <div className="view">
+      <div className="page-scroll">
+        <div className="page settings-page">
+          <div className="page-top">
+            <h1>Settings</h1>
+            <p>{SUBTITLES[tab]}</p>
+          </div>
 
-      <section className="setting settings-section" aria-label="Harnesses">
-        <h2>Harnesses</h2>
-        <p className="setting-note">
-          Choose which harnesses appear when starting a chat or choosing a bot’s
-          engine.
-        </p>
-        {harnesses.map((harness) => (
-          <label className="settings-harness" key={harness.id}>
-            <input
-              type="checkbox"
-              checked={!settings?.disabledHarnessIds?.includes(harness.id)}
-              disabled={!settings || saving}
-              onChange={(event) => {
-                const ids = settings?.disabledHarnessIds ?? [];
-                void send({
-                  disabledHarnessIds: event.target.checked
-                    ? ids.filter((id) => id !== harness.id)
-                    : [...ids, harness.id],
-                });
+          <div className="settings-tabs">
+            <Tabs
+              label="Settings section"
+              panelId="settings-panel"
+              tabs={TABS}
+              value={tab}
+              onChange={(next) => {
+                setTab(next);
+                setSaved(false);
+                setSaveError(null);
               }}
             />
-            <span>
-              <b>{harness.label}</b>
-              <small>
-                {harness.available === false
-                  ? (harness.installHint ?? "Not installed")
-                  : harness.blurb}
-                {harness.capabilityNotes ? ` ${harness.capabilityNotes}` : ""}
-              </small>
-              {harness.capabilities?.notes && (
-                <small className="settings-harness-caps">
-                  {harness.capabilities.notes}
-                </small>
-              )}
-            </span>
-          </label>
-        ))}
-      </section>
-      {error && (
-        <div className="page-empty" role="alert">
-          {error}
+            {saving ? (
+              <span className="settings-status" role="status">
+                Saving…
+              </span>
+            ) : saved && !saveError ? (
+              <span className="settings-status ok" role="status">
+                Saved.
+              </span>
+            ) : null}
+          </div>
+          {saveError && (
+            <p className="settings-error" role="alert">
+              {saveError}
+            </p>
+          )}
+
+          <div
+            id="settings-panel"
+            role="tabpanel"
+            className="settings-panel"
+            aria-labelledby={tabButtonId("settings-panel", tab)}
+          >
+            {error && (
+              <div className="settings-error" role="alert">
+                {error}
+              </div>
+            )}
+            {tab === "general" && (
+              <GeneralSettings
+                settings={settings}
+                error={error}
+                saving={saving}
+                send={send}
+                onRunSetup={onRunSetup}
+              />
+            )}
+            {tab === "harnesses" && (
+              <HarnessSettings
+                settings={settings}
+                harnesses={harnesses}
+                saving={saving}
+                send={send}
+              />
+            )}
+            {tab === "remote" && (
+              <>
+                <RemoteSettings
+                  settings={settings}
+                  hostTargets={hostTargets}
+                  saving={saving}
+                  send={async (patch) => {
+                    await send(patch);
+                    hostTargets?.reload?.();
+                  }}
+                />
+                <SettingsGroup
+                  title="Paired devices"
+                  description="Everything paired with this Mac. A device can answer permission prompts and read your Inbox — revoking one cuts it off immediately, including a connection it already has open."
+                  bare
+                >
+                  <DevicesView
+                    embedded
+                    devices={devices}
+                    error={devicesError}
+                    onReload={onReloadDevices}
+                    onRevoke={onRevokeDevice}
+                  />
+                </SettingsGroup>
+              </>
+            )}
+          </div>
         </div>
-      )}
+      </div>
+    </div>
+  );
+}
+
+/* ── Layout primitives ─────────────────────────────────────────────────── */
+
+function SettingsGroup({
+  title,
+  description,
+  children,
+  bare = false,
+}: {
+  title: string;
+  description?: ReactNode;
+  children: ReactNode;
+  /** No card: the child brings its own surface (the devices list). */
+  bare?: boolean;
+}) {
+  const id = useId();
+  return (
+    <section className="settings-group" aria-labelledby={id}>
+      <header className="settings-group-head">
+        <h2 id={id}>{title}</h2>
+        {description && <p>{description}</p>}
+      </header>
+      {bare ? children : <div className="settings-card">{children}</div>}
+    </section>
+  );
+}
+
+function SettingRow({
+  label,
+  description,
+  children,
+  stack = false,
+}: {
+  label: string;
+  description?: ReactNode;
+  children: ReactNode;
+  /** Control below the text, full width — for choices that carry a sentence. */
+  stack?: boolean;
+}) {
+  const id = useId();
+  return (
+    <div className={stack ? "settings-row stack" : "settings-row"}>
+      <div className="settings-row-text">
+        <h3 className="settings-row-label" id={id}>
+          {label}
+        </h3>
+        {description && <p className="settings-row-desc">{description}</p>}
+      </div>
+      <div className="settings-row-control">{children}</div>
+    </div>
+  );
+}
+
+/** A radio drawn as a tile: label, consequence, and an optional preview. */
+function ChoiceTile({
+  name,
+  checked,
+  disabled,
+  label,
+  detail,
+  preview,
+  onChange,
+}: {
+  name: string;
+  checked: boolean;
+  disabled?: boolean;
+  label: string;
+  detail: string;
+  preview?: ReactNode;
+  onChange: () => void;
+}) {
+  return (
+    <label className="choice-tile" data-checked={checked ? "true" : undefined}>
+      <input
+        type="radio"
+        name={name}
+        checked={checked}
+        disabled={disabled}
+        onChange={onChange}
+      />
+      {preview}
+      <span className="choice-tile-text">
+        <span className="choice-tile-label">{label}</span>
+        <small>{detail}</small>
+      </span>
+    </label>
+  );
+}
+
+/* ── General ───────────────────────────────────────────────────────────── */
+
+function GeneralSettings({
+  settings,
+  error,
+  saving,
+  send,
+  onRunSetup,
+}: {
+  settings: HostSettings | null;
+  error?: string | null;
+  saving: boolean;
+  send: Save;
+  onRunSetup?: () => void;
+}) {
+  const [minutes, setMinutes] = useState("");
+  const { preference, setPreference } = useTheme();
+
+  // Seeded from the host, and re-seeded when it answers again: a save returns
+  // the whole view, and the field has to show what was actually stored rather
+  // than what was typed at it.
+  useEffect(() => {
+    if (settings)
+      setMinutes(String(Math.round(settings.idleTimeoutMs / 60_000)));
+  }, [settings]);
+
+  const playful = settings?.playfulGreetings ?? true;
+
+  return (
+    <>
+      <SettingsGroup
+        title="Appearance"
+        description="How JaBot looks on this Mac."
+      >
+        <SettingRow
+          label="Theme"
+          description="Dark is the default so an existing install does not flip on upgrade."
+          stack
+        >
+          <div className="choice-grid three">
+            {APPEARANCES.map((choice) => (
+              <ChoiceTile
+                key={choice.id}
+                name="appearance"
+                checked={preference === choice.id}
+                label={choice.label}
+                detail={choice.detail}
+                preview={
+                  <span
+                    className="theme-swatch"
+                    data-swatch={choice.id}
+                    aria-hidden="true"
+                  >
+                    <span />
+                    <span />
+                  </span>
+                }
+                onChange={() => setPreference(choice.id)}
+              />
+            ))}
+          </div>
+        </SettingRow>
+        {settings && (
+          <SettingRow
+            label="New chat greeting"
+            description="The line above the New Chat composer. Quiet keeps it to a plain hello."
+            stack
+          >
+            <div className="choice-grid two">
+              <ChoiceTile
+                name="greeting"
+                checked={playful}
+                disabled={saving}
+                label="Playful"
+                detail="A short line for the time of day that changes each visit"
+                preview={
+                  <span className="greeting-preview" aria-hidden="true">
+                    <span className="greeting-preview-spark">✳</span>
+                    {PLAYFUL.evening[0]}
+                  </span>
+                }
+                onChange={() => void send({ playfulGreetings: true })}
+              />
+              <ChoiceTile
+                name="greeting"
+                checked={!playful}
+                disabled={saving}
+                label="Quiet"
+                detail="Just “Good evening” — nothing that changes or asks for attention"
+                preview={
+                  <span className="greeting-preview" aria-hidden="true">
+                    Good evening
+                  </span>
+                }
+                onChange={() => void send({ playfulGreetings: false })}
+              />
+            </div>
+          </SettingRow>
+        )}
+      </SettingsGroup>
 
       {!settings && !error && (
         <div className="page-empty">Asking the host…</div>
       )}
 
       {settings && (
-        <>
-          <section className="setting">
-            <h2>Go quiet after</h2>
-            <p className="setting-note">
-              How long a running thread can say nothing before it comes back to
-              the Inbox as stuck. The thread keeps working and its process stays
-              alive — this is a nudge, not a timeout.
-            </p>
+        <SettingsGroup
+          title="Threads"
+          description="What a running thread does while you are looking elsewhere."
+        >
+          <SettingRow
+            label="Go quiet after"
+            description="How long a running thread can say nothing before it comes back to the Inbox as stuck. The thread keeps working and its process stays alive — this is a nudge, not a timeout."
+          >
             <div className="setting-row">
               <input
                 type="number"
@@ -309,94 +508,366 @@ function GeneralSettings({
                 does nothing and does not say so is worse than a disabled
                 one. Only a test or a developer is ever in this state. */}
             {settings.idleTimeoutFromEnv && (
-              <p className="setting-note" role="status">
+              <p className="settings-row-desc" role="status">
                 Set by <code>JABOT_IDLE_TIMEOUT_MS</code> on this host, which
                 wins over anything saved here.
               </p>
             )}
-          </section>
-
-          <section className="setting">
-            <h2>New threads fold as</h2>
-            <p className="setting-note">
-              What a thread's fold policy starts as. Every thread can still be
-              folded either way from its own menu — this is only the answer it
-              begins with.
-            </p>
-            {POLICIES.map((policy) => (
-              <label className="checkline" key={policy.id}>
-                <input
-                  type="radio"
+          </SettingRow>
+          <SettingRow
+            label="New threads fold as"
+            description="What a thread's fold policy starts as. Every thread can still be folded either way from its own menu."
+            stack
+          >
+            <div className="choice-grid two">
+              {POLICIES.map((policy) => (
+                <ChoiceTile
+                  key={policy.id}
                   name="fold-policy"
                   checked={settings.defaultFoldPolicy === policy.id}
                   disabled={saving}
+                  label={policy.label}
+                  detail={policy.detail}
                   onChange={() => void send({ defaultFoldPolicy: policy.id })}
                 />
-                <span>
-                  {policy.label}
-                  <small>{policy.detail}</small>
-                </span>
-              </label>
-            ))}
-          </section>
-
-          {saveError && (
-            <p className="page-note" role="alert">
-              {saveError}
-            </p>
-          )}
-          {saved && !saveError && (
-            <p className="page-note" role="status">
-              Saved.
-            </p>
-          )}
-        </>
+              ))}
+            </div>
+          </SettingRow>
+        </SettingsGroup>
       )}
 
       {onRunSetup && (
-        <section className="setting">
-          <h2>Setup</h2>
-          <p className="setting-note">
-            Walk through the same first-run flow again — your name, default
-            engine, then Chief. Bots, threads, and host settings stay put unless
-            you change them there. Escape or Skip setup returns you to the app.
-          </p>
-          <div className="setting-row">
+        <SettingsGroup title="Setup">
+          <SettingRow
+            label="First-run setup"
+            description="Walk through the same first-run flow again — your name, default engine, then Chief. Bots, threads, and host settings stay put unless you change them there. Escape or Skip setup returns you to the app."
+          >
             <button type="button" className="btn" onClick={onRunSetup}>
               Run setup again
             </button>
-          </div>
-        </section>
+          </SettingRow>
+        </SettingsGroup>
       )}
     </>
   );
 }
 
-function AppearanceSettings() {
-  const { preference, setPreference } = useTheme();
+/* ── Harnesses & defaults ──────────────────────────────────────────────── */
+
+function HarnessSettings({
+  settings,
+  harnesses,
+  saving,
+  send,
+}: {
+  settings: HostSettings | null;
+  harnesses: readonly HarnessCard[];
+  saving: boolean;
+  send: Save;
+}) {
+  const disabledIds = settings?.disabledHarnessIds ?? [];
+  return (
+    <SettingsGroup
+      title="Harnesses"
+      description="Turn an engine off to hide it from New Chat and the bot editor. Defaults are where each new session starts — changing them in New Chat affects only that session."
+      bare
+    >
+      {!settings && <div className="page-empty">Asking the host…</div>}
+      <div className="harness-settings">
+        {harnesses.map((harness) => (
+          <HarnessSettingsCard
+            key={harness.id}
+            harness={harness}
+            enabled={!disabledIds.includes(harness.id)}
+            saved={settings?.harnessDefaults?.[harness.id]}
+            disabled={!settings || saving}
+            onToggle={(on) =>
+              void send({
+                disabledHarnessIds: on
+                  ? disabledIds.filter((id) => id !== harness.id)
+                  : [...disabledIds, harness.id],
+              })
+            }
+            onDefault={(patch) =>
+              void send({
+                harnessDefaults: nextHarnessDefaults(
+                  settings?.harnessDefaults,
+                  harnesses,
+                  harness.id,
+                  patch,
+                ),
+              })
+            }
+          />
+        ))}
+      </div>
+    </SettingsGroup>
+  );
+}
+
+function HarnessSettingsCard({
+  harness,
+  enabled,
+  saved,
+  disabled,
+  onToggle,
+  onDefault,
+}: {
+  harness: HarnessCard;
+  enabled: boolean;
+  saved: HarnessDefault | undefined;
+  disabled: boolean;
+  onToggle: (on: boolean) => void;
+  onDefault: (patch: HarnessDefault) => void;
+}) {
+  const titleId = useId();
+  const showModel = harness.supportsModels === true;
+  const showEffort = hasEffort(harness);
+  const showPermission = hasPermissionChoice(harness);
+  const retired = retiredModel(harness, saved);
+  const model =
+    saved?.model && modelAvailable(harness, saved.model) ? saved.model : "";
+  const permission = saved?.permissionMode ?? "default";
+  const notes = [harness.capabilityNotes, harness.capabilities?.notes].filter(
+    Boolean,
+  );
 
   return (
-    <section className="setting">
-      <h2>Appearance</h2>
-      <p className="setting-note">
-        Dark is the default so an existing install does not flip on upgrade.
-        Match system follows this Mac&apos;s appearance via the OS color-scheme
-        preference.
-      </p>
-      {APPEARANCES.map((choice) => (
-        <label className="checkline" key={choice.id}>
+    <article
+      className="harness-setting"
+      aria-labelledby={titleId}
+      data-enabled={enabled ? "true" : "false"}
+    >
+      <div className="harness-setting-head">
+        <span
+          className="harness-setting-mark"
+          style={{ color: harness.accent }}
+          aria-hidden="true"
+        >
+          <HarnessMark harnessId={harness.id} />
+        </span>
+        <div className="harness-setting-title">
+          <div className="harness-setting-name">
+            <h3 id={titleId}>{harness.label}</h3>
+            {harness.available === false && (
+              <span className="settings-badge warn">Not installed</span>
+            )}
+            {harness.available === true && (
+              <span className="settings-badge ok">Ready</span>
+            )}
+          </div>
+          <p>
+            {harness.available === false
+              ? (harness.installHint ?? "Not installed")
+              : harness.blurb}
+          </p>
+          {notes.length > 0 && (
+            <p className="harness-setting-notes">{notes.join(" ")}</p>
+          )}
+        </div>
+        <label className="switch" title="Show in New Chat">
           <input
-            type="radio"
-            name="appearance"
-            checked={preference === choice.id}
-            onChange={() => setPreference(choice.id)}
+            type="checkbox"
+            role="switch"
+            aria-label={`Show ${harness.label} in New Chat`}
+            checked={enabled}
+            disabled={disabled}
+            onChange={(event) => onToggle(event.target.checked)}
           />
-          <span>
-            {choice.label}
-            <small>{choice.detail}</small>
-          </span>
+          <span className="switch-track" aria-hidden="true" />
         </label>
-      ))}
-    </section>
+      </div>
+
+      {enabled && (showModel || showEffort || showPermission) && (
+        <div className="harness-defaults">
+          {showModel && (
+            <div className="harness-field">
+              <span className="harness-field-label">
+                Default model
+                {retired && (
+                  <span className="settings-badge warn">Retired</span>
+                )}
+              </span>
+              <Select
+                aria-label={`Default model for ${harness.label}`}
+                value={model}
+                options={defaultModelOptions(harness, saved?.model)}
+                disabled={disabled}
+                onChange={(next) => onDefault({ model: next || undefined })}
+              />
+              {retired && (
+                <p className="harness-field-note warn" role="status">
+                  {retired} is no longer offered. New sessions use the harness
+                  default until you pick another.
+                </p>
+              )}
+            </div>
+          )}
+          {showEffort && (
+            <div className="harness-field">
+              <span className="harness-field-label">Default effort</span>
+              <Select
+                aria-label={`Default effort for ${harness.label}`}
+                value={saved?.effort ?? ""}
+                options={effortOptions(harness)}
+                disabled={disabled}
+                onChange={(next) => onDefault({ effort: next || undefined })}
+              />
+            </div>
+          )}
+          {showPermission && (
+            <div className="harness-field">
+              <span className="harness-field-label">Default permissions</span>
+              <Select
+                aria-label={`Default permission mode for ${harness.label}`}
+                value={permission}
+                options={permissionOptions(harness)}
+                disabled={disabled}
+                onChange={(next) =>
+                  onDefault({
+                    permissionMode: next === "default" ? undefined : next,
+                  })
+                }
+              />
+              {permission === YOLO && (
+                <p className="harness-field-note warn">
+                  Full access: sessions edit files and run commands without
+                  asking. Keep it for sandboxes and code you can restore.
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+      {enabled && !showModel && !showEffort && !showPermission && (
+        <p className="harness-defaults-none">
+          Model and permissions follow {harness.label}’s own configuration.
+        </p>
+      )}
+    </article>
+  );
+}
+
+/* ── Devices & remote ──────────────────────────────────────────────────── */
+
+const TAILSCALE_COPY: Record<TailscaleState, string> = {
+  checking: "Looking for your tailnet…",
+  running: "Connected. Machines on your tailnet are listed below.",
+  unavailable:
+    "Not available. Install Tailscale and sign in to discover your other machines. Until then, sessions run on This Mac.",
+};
+
+function RemoteSettings({
+  settings,
+  hostTargets,
+  saving,
+  send,
+}: {
+  settings: HostSettings | null;
+  hostTargets?: SettingsTargets;
+  saving: boolean;
+  send: Save;
+}) {
+  const state: TailscaleState = hostTargets?.tailscale ?? "unavailable";
+  const peers = (hostTargets?.targets ?? []).filter((target) => !target.local);
+  const opted = settings?.optedInHosts ?? [];
+  const confirmed = settings?.confirmedHosts ?? [];
+
+  return (
+    <SettingsGroup
+      title="Remote machines"
+      description="Machines on your Tailscale network that could run sessions. Show the ones you want in New Chat’s host picker — each asks you to confirm it the first time you pick it."
+    >
+      <SettingRow label="Tailscale" description={TAILSCALE_COPY[state]}>
+        <span className="settings-badge" data-state={state}>
+          {state === "running"
+            ? "Connected"
+            : state === "checking"
+              ? "Checking"
+              : "Unavailable"}
+        </span>
+      </SettingRow>
+      <div className="remote-row">
+        <span className="remote-row-icon" aria-hidden="true">
+          <MonitorIcon />
+        </span>
+        <div className="remote-row-text">
+          <h3>This Mac</h3>
+          <p>Always available, and the default for every new session.</p>
+        </div>
+        <span className="settings-badge ok">Default</span>
+      </div>
+      {peers.map((peer) => {
+        const isOpted = opted.includes(peer.id);
+        const isConfirmed = isOpted && confirmed.includes(peer.id);
+        return (
+          <div className="remote-row" key={peer.id}>
+            <span className="remote-row-icon" aria-hidden="true">
+              <span
+                className="host-dot"
+                data-online={peer.online ? "true" : "false"}
+              />
+            </span>
+            <div className="remote-row-text">
+              <h3>
+                {peer.label}
+                <span className="remote-row-state">
+                  {peer.online ? "Online" : "Offline"}
+                </span>
+              </h3>
+              <p>
+                {targetAddress(peer) || "No tailnet address"}
+                {isOpted && (
+                  <>
+                    {" · "}
+                    {isConfirmed ? "Confirmed" : "Not confirmed yet"}
+                  </>
+                )}
+              </p>
+            </div>
+            {isConfirmed && (
+              <button
+                type="button"
+                className="btn subtle"
+                aria-label={`Forget confirmation for ${peer.label}`}
+                disabled={!settings || saving}
+                onClick={() =>
+                  void send({
+                    confirmedHosts: confirmed.filter((id) => id !== peer.id),
+                  })
+                }
+              >
+                Forget
+              </button>
+            )}
+            <label className="switch" title="Show in New Chat">
+              <input
+                type="checkbox"
+                role="switch"
+                aria-label={`Show ${peer.label} in New Chat`}
+                checked={isOpted}
+                disabled={!settings || saving}
+                onChange={(event) =>
+                  void send({
+                    optedInHosts: event.target.checked
+                      ? [...opted, peer.id]
+                      : opted.filter((id) => id !== peer.id),
+                  })
+                }
+              />
+              <span className="switch-track" aria-hidden="true" />
+            </label>
+          </div>
+        );
+      })}
+      {state === "running" && peers.length === 0 && (
+        <p className="remote-empty">No other machines on this tailnet yet.</p>
+      )}
+      <p className="remote-footnote">
+        Discovery only reads <code>tailscale status</code> on this Mac — it
+        never dials a machine. Running a session on a remote machine is not
+        available yet; confirmed machines show up in New Chat ahead of it.
+      </p>
+    </SettingsGroup>
   );
 }

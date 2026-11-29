@@ -82,6 +82,9 @@
 
   /* A bright ok on the chat ground — New Chat's Start pill. Darker in light. */
   --ok-bright: #8ee09a;
+  /* Caution text (YOLO, retired model, not installed). --amber is a fill
+     colour; on the light paper it is 2:1, so text reads this instead. */
+  --warn-ink: #f0b45a;
 
   /* harness accents — the dot on a New Chat card and the header chip */
   --h-claude: #d97757;
@@ -106,6 +109,11 @@
     "Styrene B", "Styrene A", Figtree, -apple-system, "SF Pro Text",
     "Helvetica Neue", system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  /* The New Chat greeting's editorial voice. System serifs only — nothing
+     extra ships for one line of text. */
+  --font-serif:
+    "Tiempos Text", "Iowan Old Style", "Charter", ui-serif, Georgia,
+    "Times New Roman", serif;
   /* Small labels: sentence case at the meta step, never tracked caps. */
   --fs-caps: 12px;
   --fs-meta: 12.5px;
@@ -205,6 +213,7 @@
   --sunk-edge: #cfcfc9;
 
   --ok-bright: #2a7a3d;
+  --warn-ink: #8a5300;
 }
 
 /*

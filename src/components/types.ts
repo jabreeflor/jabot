@@ -222,6 +222,12 @@ export interface HarnessCard {
   installHint?: string;
   supportsModels?: boolean;
   models?: string[];
+  /** Reasoning-effort levels the harness accepts, e.g. low…xhigh. Empty or
+      absent means it has no effort control and none is drawn. */
+  effortLevels?: string[];
+  /** Permission modes the harness accepts. `default` is always one of them;
+      a harness with only `default` has nothing to choose and draws nothing. */
+  permissionModes?: string[];
   /** Last model this machine picked for this harness. */
   lastModel?: string;
   declaredCapabilities?: string[];
@@ -482,6 +488,10 @@ export interface NewChatDraft {
   folderId: string | null;
   task: string;
   model?: string | null;
+  /** This session only. Absent inherits the Settings default for the harness. */
+  effort?: string;
+  /** This session only. Absent inherits the Settings default for the harness. */
+  permissionMode?: string;
 }
 
 /**

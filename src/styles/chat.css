@@ -1205,28 +1205,76 @@ button.react-badge:focus-visible {
 
 /* New Chat: an empty conversation, not a card on top of one.
  *
- * Context chips sit above a large composer the way a thread's header sits
- * above its input; the pills below are the workspace entry points that used
- * to be two fat cards inside a modal. */
+ * A short greeting, a large composer, and one control bar beneath it:
+ * "who and how" on the left (harness, model, effort, permission), "where"
+ * on the right (folder, machine). The Open folder pill sits under that. */
 .newchat {
   justify-content: center;
-  padding: 10vh 24px 18vh;
+  padding: 8vh 24px 16vh;
 }
 
 .newchat-stage {
   width: 100%;
   max-width: 720px;
   margin: 0 auto;
+  container-type: inline-size;
 }
 
-.newchat-meta {
+/* The greeting (JAB-022): editorial serif, one line, a spark in the
+   harness's accent. Clicking the spark rotates the line. */
+.newchat-greeting {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 2px 4px;
-  margin-bottom: 10px;
-  position: relative;
-  z-index: 2;
+  justify-content: center;
+  gap: 14px;
+  margin: 0 0 26px;
+  min-height: 48px;
+}
+
+.newchat-greeting h1 {
+  font-family: var(--font-serif);
+  font-size: 34px;
+  font-weight: 400;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+  text-align: center;
+  text-wrap: balance;
+}
+
+.newchat-greeting[data-playful="false"] h1 {
+  font-size: 30px;
+}
+
+.newchat-spark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--h-claude);
+}
+
+.newchat-spark svg {
+  width: 28px;
+  height: 28px;
+  transition: transform 0.5s var(--ease-flap);
+}
+
+button.newchat-spark {
+  cursor: pointer;
+}
+
+button.newchat-spark:hover svg {
+  transform: rotate(45deg) scale(1.06);
+}
+
+button.newchat-spark:active svg {
+  transform: rotate(90deg) scale(0.92);
 }
 
 .newchat-box {
@@ -1234,6 +1282,7 @@ button.react-badge:focus-visible {
   border: 1px solid var(--edge);
   border-radius: 22px;
   padding: 4px 4px 8px;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.04);
 }
 
 .newchat-box:focus-within {
@@ -1292,11 +1341,88 @@ button.react-badge:focus-visible {
   cursor: default;
 }
 
+/* The control bar under the composer (JAB-025). Two clusters that wrap
+   independently. space-between pins "where" to the right while both fit;
+   once they do not, it wraps under "who and how" and starts at the left
+   edge like everything else, rather than hanging off the right. */
+.newchat-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 16px;
+  margin-top: 8px;
+  padding: 0 6px;
+  position: relative;
+  z-index: 2;
+}
+
+.newchat-controls-start,
+.newchat-controls-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.newchat-controls .ctx-chip {
+  max-width: 260px;
+  padding: 5px 8px 5px 7px;
+}
+
+.newchat-controls .ctx-chip > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.newchat-controls .ctx-chip svg:not(.mselect-chev) {
+  color: var(--dim);
+}
+
+/* Popups on the right-hand cluster open leftwards so they never run off
+   the pane's edge. */
+.newchat-controls-end .mselect.chip .mselect-list {
+  left: auto;
+  right: 0;
+}
+
+/* YOLO is never quiet: amber chip, amber shield. */
+.permission-chip[data-yolo] .ctx-chip,
+.permission-chip[data-yolo] .ctx-chip svg:not(.mselect-chev) {
+  color: var(--warn-ink);
+}
+
+.permission-chip[data-yolo] .ctx-chip {
+  background: color-mix(in srgb, var(--amber) 12%, transparent);
+}
+
+.host-target-picker[data-offline] .ctx-chip {
+  color: var(--warn-ink);
+}
+
+.newchat-controls .mselect-list .host-dot,
+.newchat-controls .ctx-chip .host-dot {
+  margin: 4px 3px 0;
+}
+
+.newchat-controls .ctx-chip .host-dot {
+  margin: 0 3px;
+}
+
+@container (max-width: 560px) {
+  .newchat-controls .ctx-chip {
+    max-width: 200px;
+  }
+}
+
 .newchat-pills {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 12px;
+  margin-top: 18px;
+  padding: 0 4px;
 }
 
 .newchat-pill {
@@ -1345,25 +1471,77 @@ button.react-badge:focus-visible {
 
 .newchat .workspace-hint {
   margin-top: 10px;
+  padding: 0 6px;
+  color: var(--dim);
+  font-size: var(--fs-meta);
+}
+
+.newchat .newchat-yolo {
+  color: var(--warn-ink);
 }
 
 .newchat .modal-error {
   margin-top: 12px;
 }
 
-.newchat .workspace-repos {
+/* First use of a remote machine (JAB-023): name the exact node. */
+.host-confirm {
   margin-top: 12px;
+  padding: 16px 18px;
+  border: 1px solid var(--edge-strong);
+  border-radius: var(--r-xl);
+  background: var(--raise2);
 }
 
-.newchat .workspace-repos input {
-  width: 100%;
-  background: var(--raise);
-  border: 1px solid var(--edge-strong);
-  border-radius: 11px;
-  padding: 10px 13px;
-  font-size: var(--fs-ui);
+.host-confirm-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.host-confirm h2 {
+  font-size: var(--fs-title);
+  font-weight: 600;
   color: var(--ink);
-  outline: 0;
+}
+
+.host-confirm > p {
+  margin-top: 6px;
+  color: var(--dim);
+  font-size: var(--fs-body);
+  line-height: 1.5;
+}
+
+.host-confirm-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px 16px;
+  margin: 14px 0 0;
+}
+
+.host-confirm-facts dt {
+  color: var(--dim);
+  font-size: var(--fs-caps);
+}
+
+.host-confirm-facts dd {
+  margin: 2px 0 0;
+  color: var(--ink);
+  font: var(--fs-body) / 1.4 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.host-confirm-error {
+  margin-top: 10px;
+  color: var(--danger);
+  font-size: var(--fs-meta);
+}
+
+.host-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
 }
 
 /* The top of a windowed transcript. Only drawn when there is history above

@@ -28,6 +28,9 @@ export interface SelectOption {
   label: string;
   icon?: ReactNode;
   detail?: string;
+  /** What the closed trigger shows instead of `label`, for a chip row where
+      the list's full name would crowd its neighbours. */
+  short?: string;
 }
 
 export function Select({
@@ -139,7 +142,7 @@ export function Select({
         ref={triggerRef}
       >
         {selected?.icon}
-        <span>{selected?.label ?? ""}</span>
+        <span>{selected?.short ?? selected?.label ?? ""}</span>
         <ChevronDownIcon className="mselect-chev" />
       </button>
       {open && (

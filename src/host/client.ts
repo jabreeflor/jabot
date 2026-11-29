@@ -33,7 +33,8 @@ import {
   HARNESS_LIST,
   HOST_HEALTH,
   HOST_TARGETS,
-  type HostTarget,
+  type HostTargetsParams,
+  type HostTargetsResult,
   HOST_HELLO,
   HOST_RPC_EVENT,
   INBOX_LIST,
@@ -553,10 +554,10 @@ export class HostClient {
   }
 
   /** Every app-wide preference, as it is actually in force (#26). */
-  async targets() {
-    return this.request<{ targets: HostTarget[]; refreshing: boolean }>(
-      HOST_TARGETS,
-    );
+  /** Machines a session could run on: This Mac first, then opted-in
+      Tailscale peers (or every peer, with `all`, for Settings' opt-in list). */
+  async targets(params?: HostTargetsParams): Promise<HostTargetsResult> {
+    return this.request<HostTargetsResult>(HOST_TARGETS, params);
   }
   async settings(): Promise<SettingsView> {
     return this.request<SettingsView>(SETTINGS_GET);

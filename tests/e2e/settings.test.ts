@@ -54,6 +54,13 @@ describe("settings over the host protocol", () => {
     expect((await client.targets()).targets).toContainEqual(
       expect.objectContaining({ id: "local", label: "This Mac", online: true }),
     );
+    // `all` is Settings' opt-in list: This Mac still leads, and the answer
+    // says whether a tailnet was found at all (JAB-023).
+    const everyPeer = await client.targets({ all: true });
+    expect(everyPeer.targets[0]).toMatchObject({ id: "local", local: true });
+    expect(["checking", "running", "unavailable"]).toContain(
+      everyPeer.tailscale,
+    );
     expect(settings.idleTimeoutMs).toBe(600_000);
     expect(settings.defaultFoldPolicy).toBe("default");
     // Nothing in this test's environment sets the env var, so the control the

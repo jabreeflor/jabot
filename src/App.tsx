@@ -20,7 +20,6 @@
 //! the only state that spans the sidebar and the main pane.
 
 import { invoke } from "@tauri-apps/api/core";
-import type { Repository } from "./components/WorkspacePicker";
 import {
   useCallback,
   useEffect,
@@ -91,6 +90,7 @@ import { useThreadActions } from "./views/fold";
 import { useInbox, type HostInbox } from "./views/inbox";
 import { useDevices, type Devices } from "./views/devices";
 import { useSettings, type Settings } from "./views/settings";
+import { useHostTargets, type HostTargets } from "./views/targets";
 import { CrossIcon } from "./components/Icon";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { ChatView, LiveChatView } from "./views/ChatView";
@@ -238,6 +238,10 @@ function AppShell({
   const inbox = useInbox(client, registered.reload, crew.bots);
   const schedules = useSchedules(client);
   const settings = useSettings(client);
+  // Machines a session could run on (JAB-023). One answer serves Settings'
+  // opt-in list and New Chat's picker; it is asked again on the way into
+  // either, which the host answers from a 15s snapshot.
+  const hostTargets = useHostTargets(client);
   const devices = useDevices(client);
   // Whether GitHub can be asked as anybody (#16). The PR board is the only
   // surface that needs it, and it needs it twice: to decide whether to ask for
@@ -285,6 +289,14 @@ function AppShell({
     () => (registered.folders ? allThreads(registered.folders) : []),
     [registered.folders],
   );
+  // Tailscale peers come and go; ask again on the way into either surface
+  // that shows them, rather than polling while neither is on screen.
+  const reloadTargets = hostTargets.reload;
+  const showsTargets =
+    selection.view === "new-chat" || selection.view === "settings";
+  useEffect(() => {
+    if (showsTargets) reloadTargets();
+  }, [showsTargets, reloadTargets]);
   // A thread the host owns that no folder lists — a bot's standing thread,
   // whose `folder_id` is null. `folder/list` walks folder rows, so those are
   // invisible to `hostThreads`, and the shell used to treat them as fixtures:
@@ -524,6 +536,9 @@ function AppShell({
           harnessId: draft.harnessId,
           folderId: folder?.id,
           model: draft.model ?? undefined,
+          // This session only (JAB-026). Absent inherits the Settings default.
+          effort: draft.effort,
+          permissionMode: draft.permissionMode,
           // No `useCheckout` or `baseRef`: the window stopped offering them (#92),
           // so every folder thread gets a fresh worktree from the host's own
           // default base ref. A worktree the host cannot make still comes back
@@ -859,12 +874,23 @@ function AppShell({
             folders={registered.folders ?? (fixtures ? state.folders : [])}
             defaultFolderId={selection.folderId}
             defaultHarnessId={profile.harnessId ?? undefined}
+            harnessDefaults={settings.settings?.harnessDefaults}
+            playfulGreetings={settings.settings?.playfulGreetings ?? true}
             host={host}
+            hostTargets={hostTargets.targets}
+            onConfirmHost={async (targetId) => {
+              const confirmed = settings.settings?.confirmedHosts ?? [];
+              await settings.save({
+                confirmedHosts: [
+                  ...confirmed.filter((id) => id !== targetId),
+                  targetId,
+                ],
+              });
+              hostTargets.reload();
+            }}
             workspaceActions={
               client
                 ? {
-                    signedIn: github.signedIn,
-                    signIn: () => setSignIn(true),
                     pickFolder: async () => {
                       const path = await invoke<string | null>(
                         "pick_workspace",
@@ -877,18 +903,6 @@ function AppShell({
                         existing?.id ??
                         (await registered.register({ path })).folderId
                       );
-                    },
-                    listRepositories: (page) =>
-                      invoke<Repository[]>("github_repositories", {
-                        host: github.status?.host ?? "github.com",
-                        page,
-                      }),
-                    pickRepository: async (repo) => {
-                      const path = await invoke<string>("clone_repository", {
-                        host: github.status?.host ?? "github.com",
-                        repo,
-                      });
-                      return (await registered.register({ path })).folderId;
                     },
                   }
                 : undefined
@@ -904,6 +918,7 @@ function AppShell({
             inbox={inbox}
             schedules={schedules}
             settings={settings}
+            hostTargets={hostTargets}
             devices={devices}
             pulls={pulls}
             pullRequests={pullRequests}
@@ -1070,6 +1085,7 @@ function MainView({
   inbox,
   schedules,
   settings,
+  hostTargets,
   devices,
   pulls,
   pullRequests,
@@ -1114,6 +1130,8 @@ function MainView({
   schedules: Schedules;
   /** App-wide preferences (#26) and paired devices (#19, #29). */
   settings: Settings;
+  /** Remote machines for Settings' opt-in list (JAB-023). */
+  hostTargets: HostTargets;
   devices: Devices;
   /** The PR board, host-owned from the first answer (#28). */
   pulls: PullRequests;
@@ -1205,6 +1223,7 @@ function MainView({
           // keeps what was typed and shows the host's own refusal, which is
           // the sentence worth reading.
           onSave={settings.save}
+          hostTargets={hostTargets}
           onRunSetup={onRunSetup}
           devices={devices.devices}
           devicesError={devices.error}

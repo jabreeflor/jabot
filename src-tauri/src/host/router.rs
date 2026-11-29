@@ -280,7 +280,9 @@ fn handle(session: &mut HostSession, request: &JsonRpcRequest) -> Result<Value, 
         }
         super::protocol::methods::HOST_TARGETS => {
             session.require_hello()?;
-            to_value(session.host_targets()?)
+            let params: super::targets::TargetsParams =
+                parse_params_or_default(request.params.as_ref())?;
+            to_value(session.host_targets(params)?)
         }
         HARNESS_LIST => {
             session.require_hello()?;

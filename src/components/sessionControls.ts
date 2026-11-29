@@ -1,0 +1,170 @@
+//! Model, effort and permission mode: the three per-session controls a harness
+//! may expose (JAB-021, JAB-026).
+//!
+//! The host's catalog says which ones each harness supports
+//! (`HarnessCardView.effortLevels` / `permissionModes`), and `settings/set`
+//! refuses anything outside them — so these helpers only ever offer what the
+//! card lists. Settings stores a per-harness default; New Chat starts from it
+//! and keeps any change to this session only.
+
+import type { HarnessDefault } from "../host";
+import { defaultModelLabel, initialModel } from "./ModelChip";
+import type { SelectOption } from "./Select";
+import type { HarnessCard } from "./types";
+
+const EFFORT_LABELS: Record<string, string> = {
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra high",
+};
+
+const PERMISSIONS: Record<string, { label: string; detail: string }> = {
+  default: {
+    label: "Default permissions",
+    detail: "Asks before edits and commands",
+  },
+  acceptEdits: {
+    label: "Accept edits",
+    detail: "File edits apply; commands still ask",
+  },
+  auto: {
+    label: "Auto",
+    detail: "The harness approves routine actions itself",
+  },
+  yolo: {
+    label: "YOLO",
+    detail: "Full access — runs everything without asking",
+  },
+};
+
+export const YOLO = "yolo";
+
+export function effortLabel(level: string): string {
+  if (!level) return "Default effort";
+  return EFFORT_LABELS[level] ?? level;
+}
+
+export function permissionLabel(mode: string): string {
+  return PERMISSIONS[mode]?.label ?? mode;
+}
+
+export function hasEffort(harness: HarnessCard): boolean {
+  return (harness.effortLevels?.length ?? 0) > 0;
+}
+
+/** Only `default` is not a choice, so a harness offering just that draws nothing. */
+export function hasPermissionChoice(harness: HarnessCard): boolean {
+  return (harness.permissionModes?.length ?? 0) > 1;
+}
+
+export function effortOptions(harness: HarnessCard): SelectOption[] {
+  return [
+    { value: "", label: effortLabel("") },
+    ...(harness.effortLevels ?? []).map((level) => ({
+      value: level,
+      label: effortLabel(level),
+    })),
+  ];
+}
+
+export function permissionOptions(harness: HarnessCard): SelectOption[] {
+  return (harness.permissionModes ?? []).map((mode) => ({
+    value: mode,
+    label: permissionLabel(mode),
+    detail: PERMISSIONS[mode]?.detail,
+  }));
+}
+
+/** `undefined` models means the harness has not said, so nothing is "retired". */
+export function modelAvailable(harness: HarnessCard, model: string): boolean {
+  return harness.models === undefined || harness.models.includes(model);
+}
+
+/** A saved default the harness no longer advertises — it will not be used. */
+export function retiredModel(
+  harness: HarnessCard,
+  saved: HarnessDefault | undefined,
+): string | null {
+  const model = saved?.model;
+  return model && !modelAvailable(harness, model) ? model : null;
+}
+
+/** Model options for the Settings default: Harness default plus the live list. */
+export function defaultModelOptions(
+  harness: HarnessCard,
+  saved?: string,
+): SelectOption[] {
+  const ids = harness.models ?? (saved ? [saved] : []);
+  return [
+    { value: "", label: defaultModelLabel(harness.id) },
+    ...[...new Set(ids)]
+      .filter(Boolean)
+      .map((id) => ({ value: id, label: id })),
+  ];
+}
+
+export interface SessionControls {
+  /** "" is the harness default. */
+  model: string;
+  /** "" is the harness default. */
+  effort: string;
+  permissionMode: string;
+}
+
+/**
+ * What a new session starts with: the Settings default where it is still
+ * supported, else last-used for the model and the harness's own default for
+ * the rest. A retired or unsupported saved value falls back rather than
+ * failing `thread/open`.
+ */
+export function defaultControls(
+  harness: HarnessCard,
+  saved?: HarnessDefault,
+): SessionControls {
+  const levels = harness.effortLevels ?? [];
+  const modes = harness.permissionModes ?? [];
+  return {
+    model:
+      saved?.model && modelAvailable(harness, saved.model)
+        ? saved.model
+        : initialModel(harness),
+    effort: saved?.effort && levels.includes(saved.effort) ? saved.effort : "",
+    permissionMode:
+      saved?.permissionMode && modes.includes(saved.permissionMode)
+        ? saved.permissionMode
+        : "default",
+  };
+}
+
+/**
+ * The `harnessDefaults` map to send when one harness's default changes.
+ *
+ * `settings/set` replaces the whole map and validates every entry, so an
+ * entry carrying a model the host has since retired would make an unrelated
+ * save fail. Those stale models are dropped from the other entries (the host
+ * already ignores them when opening a session), and empty entries go away.
+ */
+export function nextHarnessDefaults(
+  current: Record<string, HarnessDefault> | undefined,
+  harnesses: readonly HarnessCard[],
+  harnessId: string,
+  patch: HarnessDefault,
+): Record<string, HarnessDefault> {
+  const next: Record<string, HarnessDefault> = {};
+  const merged = {
+    ...(current ?? {}),
+    [harnessId]: { ...(current?.[harnessId] ?? {}), ...patch },
+  };
+  for (const [id, value] of Object.entries(merged)) {
+    const harness = harnesses.find((row) => row.id === id);
+    const entry: HarnessDefault = {};
+    if (value.model && (!harness || modelAvailable(harness, value.model))) {
+      entry.model = value.model;
+    }
+    if (value.effort) entry.effort = value.effort;
+    if (value.permissionMode) entry.permissionMode = value.permissionMode;
+    if (Object.keys(entry).length > 0) next[id] = entry;
+  }
+  return next;
+}

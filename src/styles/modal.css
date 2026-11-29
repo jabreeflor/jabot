@@ -171,6 +171,24 @@
   color: color-mix(in srgb, var(--cream-ink) 68%, var(--cream));
 }
 
+/* Plain icons on an option (folder, monitor, gauge, shield) — the trigger
+   chip already sizes its own via .ctx-chip svg. */
+.mselect-list li > svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  margin-top: 2px;
+  color: var(--dim);
+}
+
+.mselect-list li[aria-selected="true"] > svg {
+  color: inherit;
+}
+
+.mselect-list li > .host-dot {
+  margin: 5px 3px 0;
+}
+
 .mselect-mark,
 .mselect-list li .hmark,
 .ctx-chip .hmark,
