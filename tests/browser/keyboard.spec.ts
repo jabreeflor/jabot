@@ -48,7 +48,7 @@ test.describe("keyboard and focus @keyboard @smoke", () => {
         if (name) seen.add(name);
       }
       expect([...seen].join(" | ")).toMatch(/New chat/);
-      expect([...seen].some((name) => /Inbox/.test(name))).toBeTruthy();
+      expect([...seen].some((name) => /Notifications/.test(name))).toBeTruthy();
       expect([...seen].some((name) => /Settings/.test(name))).toBeTruthy();
 
       const settings = settingsButton(opened.page);
@@ -80,16 +80,9 @@ test.describe("keyboard and focus @keyboard @smoke", () => {
   }) => {
     const opened = await openApp(browser, app);
     try {
-      await opened.page
-        .getByRole("button", { name: "Crew", exact: true })
-        .click();
-      await expect(
-        opened.page.getByRole("heading", { name: "Your crew" }),
-      ).toBeVisible();
-      const opener = opened.page
-        .locator(".crew-card")
-        .first()
-        .getByRole("button", { name: "Edit" });
+      const opener = opened.page.getByRole("button", {
+        name: "Customize Chief",
+      });
       await expect(opener).toBeVisible();
       await opener.focus();
       await opener.click();

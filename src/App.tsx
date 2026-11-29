@@ -70,7 +70,6 @@ import {
   PullRequest,
   Selection,
   ThreadSummary,
-  ToolOption,
 } from "./components/types";
 import { Onboarding } from "./onboarding/Onboarding";
 import {
@@ -79,6 +78,7 @@ import {
   type OnboardingProfile,
 } from "./onboarding/state";
 import { useCrew, useHarnessCatalog } from "./views/crew";
+import { useBoard, type BoardState } from "./views/board";
 import { usePullRequests, type PullRequests } from "./views/pulls";
 import { useGithubAuth, type GithubAuth } from "./views/github";
 import {
@@ -95,15 +95,14 @@ import { CrossIcon } from "./components/Icon";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { ChatView, LiveChatView } from "./views/ChatView";
 import { asBotColor, blankBotDraft, isUnformedBot } from "./views/shape-bot";
-import { CrewView } from "./views/CrewView";
-import { InboxView } from "./views/InboxView";
+import { BoardView } from "./views/BoardView";
+import { InboxView, countActionRequired } from "./views/InboxView";
 import { PullRequestsView } from "./views/PullRequestsView";
 import { SchedulesView } from "./views/SchedulesView";
 import { LiveThreadView, ThreadView } from "./views/ThreadView";
 import {
   BOT_TEMPLATES,
   HARNESSES,
-  HOST_TOOLS,
   TOOL_CATALOG,
   hostedByApp,
   initialMockState,
@@ -236,6 +235,7 @@ function AppShell({
   // after `useCrew` for that reason, and passed `crew.bots` rather than the
   // fixture fallback below: a host card's bot id would never match a fixture's.
   const inbox = useInbox(client, registered.reload, crew.bots);
+  const board = useBoard(client, fixtures);
   const schedules = useSchedules(client);
   const settings = useSettings(client);
   const devices = useDevices(client);
@@ -256,7 +256,6 @@ function AppShell({
   const bots = crew.bots ?? (fixtures ? sidebarBots(state) : []);
   const templates = crew.templates ?? BOT_TEMPLATES;
   const toolChips = crew.tools ?? TOOL_CATALOG;
-  const hostToolChips = crew.hostTools ?? HOST_TOOLS;
   const harnesses = crew.harnesses ?? HARNESSES;
   const enabledHarnesses = harnesses.filter(
     (harness) => !settings.settings?.disabledHarnessIds?.includes(harness.id),
@@ -659,7 +658,6 @@ function AppShell({
     const draft = blankBotDraft(bots, enabledHarnesses);
     if (!draft.harnessId) {
       setCreateError("Enable a harness in Settings to add a bot.");
-      setSelection({ view: "crew" });
       return;
     }
     if (crew.bots) {
@@ -668,7 +666,6 @@ function AppShell({
         .then((bot) => setSelection({ view: "bot", botId: bot.id }))
         .catch((err) => {
           setCreateError(formatError(err));
-          setSelection({ view: "crew" });
         });
       return;
     }
@@ -743,6 +740,7 @@ function AppShell({
   };
 
   const reloadInbox = inbox.reload;
+  const reloadBoard = board.reload;
   const reloadSchedules = schedules.reload;
   const reloadCrew = crew.reload;
   const reloadGithub = github.reload;
@@ -752,6 +750,7 @@ function AppShell({
     if (reconnectEpoch === 0) return;
     reloadFolders();
     reloadInbox();
+    reloadBoard();
     reloadSchedules();
     reloadCrew();
     reloadGithub();
@@ -761,6 +760,7 @@ function AppShell({
     reconnectEpoch,
     reloadFolders,
     reloadInbox,
+    reloadBoard,
     reloadSchedules,
     reloadCrew,
     reloadGithub,
@@ -794,6 +794,13 @@ function AppShell({
       ) ?? null)
     : null;
 
+  const inboxCards = inbox.cards ?? (fixtures ? state.inbox : []);
+  const actionRequiredCount = countActionRequired(inboxCards, pullRequests);
+  const openBoardCount = (board.cards ?? []).filter(
+    (card) => card.status !== "done",
+  ).length;
+  const shellError = foldError ?? createError;
+
   return (
     <div className="app-shell">
       <div className="titlebar-drag" data-tauri-drag-region />
@@ -815,6 +822,8 @@ function AppShell({
         // `resurface.md` specifies, and it is the number the phone already
         // draws. Two devices disagreeing about one host would be two products.
         inboxCount={inbox.unread ?? (fixtures ? needsYouCount(state) : 0)}
+        actionRequiredCount={actionRequiredCount}
+        boardCount={openBoardCount}
         openPrCount={openPrs}
         userName={profile.userName}
         hostLine={hostLine(hello, hostError, connecting)}
@@ -827,8 +836,8 @@ function AppShell({
         onSelectThread={(threadId) =>
           setSelection({ view: "thread", threadId })
         }
-        onOpenCrew={() => setSelection({ view: "crew" })}
         onAddBot={startChatCreate}
+        onOpenBoard={() => setSelection({ view: "board" })}
         onOpenInbox={() => setSelection({ view: "inbox" })}
         onOpenPullRequests={() => setSelection({ view: "prs" })}
         onOpenSchedules={() => setSelection({ view: "schedules" })}
@@ -842,10 +851,17 @@ function AppShell({
         onThreadMenu={(thread, position) => setMenu({ thread, position })}
       />
 
-      {foldError && (
+      {shellError && (
         <div className="app-error" role="alert">
-          <span>{foldError}</span>
-          <button type="button" onClick={clearFoldError} aria-label="Dismiss">
+          <span>{shellError}</span>
+          <button
+            type="button"
+            onClick={() => {
+              clearFoldError();
+              setCreateError(null);
+            }}
+            aria-label="Dismiss"
+          >
             <CrossIcon />
           </button>
         </div>
@@ -902,6 +918,7 @@ function AppShell({
             state={state}
             fixtures={fixtures}
             inbox={inbox}
+            board={board}
             schedules={schedules}
             settings={settings}
             devices={devices}
@@ -914,7 +931,6 @@ function AppShell({
             }
             bots={bots}
             templates={templates}
-            tools={[...toolChips, ...hostToolChips]}
             harnesses={harnesses}
             hostThreads={hostThreads}
             resolvedThread={resolved}
@@ -944,11 +960,8 @@ function AppShell({
               }
             }}
             onEditBot={(botId) => setEditor({ open: true, botId })}
-            onAddBot={startChatCreate}
-            onRemoveBot={(botId) => removeBot(botId, false)}
             onShapeBot={shapeBot}
             onAcceptDraft={acceptDraft}
-            createError={createError}
             drafts={crew.drafts ?? []}
             onReviewDraft={reviewDraft}
             onRunSetup={onRunSetup}
@@ -1068,6 +1081,7 @@ function MainView({
   state,
   fixtures,
   inbox,
+  board,
   schedules,
   settings,
   devices,
@@ -1078,7 +1092,6 @@ function MainView({
   onEditSchedule,
   bots,
   templates,
-  tools,
   harnesses,
   hostThreads,
   resolvedThread,
@@ -1092,12 +1105,9 @@ function MainView({
   onOpenInboxThread,
   onInboxAction,
   onEditBot,
-  onAddBot,
-  onRemoveBot,
   onShapeBot,
   onAcceptDraft,
   onReviewDraft,
-  createError = null,
   drafts = [],
   onRunSetup,
 }: {
@@ -1110,6 +1120,8 @@ function MainView({
   fixtures: boolean;
   /** The Inbox, host-owned from the first answer (#22). */
   inbox: HostInbox;
+  /** In-app Kanban Board (JAB-015). */
+  board: BoardState;
   /** Recurring jobs, host-owned from the first answer (#25). */
   schedules: Schedules;
   /** App-wide preferences (#26) and paired devices (#19, #29). */
@@ -1128,9 +1140,6 @@ function MainView({
   /** The crew, host-owned once `crew/list` has answered (#17). */
   bots: readonly Bot[];
   templates: readonly BotTemplate[];
-  /** Every chip a crew card may have to name: the MCP catalog plus Chief's
-      host tools, which are in no `tools/list`. */
-  tools: readonly ToolOption[];
   harnesses: readonly HarnessCard[];
   /** Rows the host owns. Looked up before the fixtures, because a folder the
       host registered lists threads the mock reducer has never heard of. */
@@ -1151,11 +1160,8 @@ function MainView({
   onOpenInboxThread: (threadId: string) => void;
   onInboxAction: (cardId: string, actionId: string) => void;
   onEditBot: (botId: string) => void;
-  onAddBot: () => void;
-  onRemoveBot: (botId: string) => void;
   onShapeBot: (botId: string, draft: BotDraft) => void | Promise<void>;
   onAcceptDraft: (draftId: string) => void;
-  createError?: string | null;
   drafts?: readonly import("./host").BotDraftView[];
   onReviewDraft?: (draftId: string) => void;
   /** Re-enter first-run setup without wiping the stored record. */
@@ -1166,21 +1172,25 @@ function MainView({
       // Rendered by AppShell as the main pane so the composer can sit where
       // the conversation will. This branch is unreachable.
       return null;
-    case "crew":
+    case "board": {
+      const linkableThreads =
+        hostThreads.length > 0 ? hostThreads : fixtures ? state.threads : [];
       return (
-        <CrewView
-          bots={bots}
-          harnesses={harnesses}
-          tools={tools}
-          drafts={drafts}
-          error={createError}
-          onEdit={onEditBot}
-          onAdd={onAddBot}
-          onRemove={onRemoveBot}
-          onReviewDraft={onReviewDraft}
-          onRunSetup={onRunSetup}
+        <BoardView
+          cards={board.cards ?? []}
+          threads={linkableThreads}
+          pullRequests={pullRequests}
+          loading={board.loading && board.cards === null}
+          error={board.error}
+          onCreate={board.create}
+          onUpdate={board.update}
+          onMove={board.move}
+          onDelete={board.remove}
+          onOpenThread={(threadId) => onSelect({ view: "thread", threadId })}
+          onOpenPullRequests={() => onSelect({ view: "prs" })}
         />
       );
+    }
     case "inbox":
       return (
         <InboxView
@@ -1188,10 +1198,20 @@ function MainView({
           // is "not asked yet" (a preview build, a unit test), and an empty
           // array is the real answer of a morning with nothing waiting.
           cards={inbox.cards ?? (fixtures ? state.inbox : [])}
+          schedules={schedules.schedules ?? []}
+          pullRequests={pullRequests}
           error={inbox.error}
           loading={inbox.loading && inbox.cards === null}
           onOpenThread={onOpenInboxThread}
+          onOpenSchedules={() => onSelect({ view: "schedules" })}
+          onOpenPullRequests={() => onSelect({ view: "prs" })}
           onAction={onInboxAction}
+          onMarkRead={(cardId) => {
+            void inbox.markRead(cardId);
+          }}
+          onMarkAllRead={() => {
+            void inbox.markAllRead();
+          }}
           notify={inbox.notify}
         />
       );

@@ -90,6 +90,10 @@ export interface HostInbox {
   open: (threadId: string) => Promise<void>;
   /** Whatever the card's own buttons do. Unknown ids are ignored. */
   act: (cardId: string, actionId: string) => Promise<void>;
+  /** Mark a single notification event read on the host (JAB-012). */
+  markRead: (cardId: string) => Promise<void>;
+  /** Mark all unread notification events read on the host (JAB-012). */
+  markAllRead: () => Promise<void>;
   /** What the OS says about banners (#27). `null` until asked, and on any host
       that will not answer — the Inbox is complete without it. */
   notify: NotifyStatusResult | null;
@@ -246,6 +250,34 @@ export function useInbox(
     [client, snapshot, reload, onThreadChanged],
   );
 
+  const markRead = useCallback(
+    async (cardId: string) => {
+      if (!client || typeof client.markInboxRead !== "function") return;
+      if (!snapshot?.events.has(cardId)) return;
+      try {
+        await client.markInboxRead({ eventId: cardId });
+        setError(null);
+      } catch (err: unknown) {
+        setError(message(err));
+      } finally {
+        reload();
+      }
+    },
+    [client, snapshot, reload],
+  );
+
+  const markAllRead = useCallback(async () => {
+    if (!client || typeof client.markInboxRead !== "function") return;
+    try {
+      await client.markInboxRead({ all: true });
+      setError(null);
+    } catch (err: unknown) {
+      setError(message(err));
+    } finally {
+      reload();
+    }
+  }, [client, reload]);
+
   const cards = useMemo(
     () =>
       snapshot
@@ -262,6 +294,8 @@ export function useInbox(
     reload,
     open,
     act,
+    markRead,
+    markAllRead,
     notify,
   };
 }
@@ -382,6 +416,7 @@ function cardRow(
     title: card.title,
     summary: card.summary,
     createdAt: card.at,
+    readAt: card.readAt ?? null,
     source: cardSource(card.botId, bots),
     detail: detail(card, snapshot),
   };

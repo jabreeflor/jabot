@@ -530,6 +530,31 @@ impl HostSession {
         })
     }
 
+    /// Mark one Inbox event or all unread events read (JAB-012).
+    pub fn inbox_mark_read(
+        &mut self,
+        params: super::protocol::methods::InboxMarkReadParams,
+    ) -> Result<super::protocol::methods::InboxMarkReadResult, RpcError> {
+        let store = self.store_or_err()?;
+        let updated = if params.all.unwrap_or(false) {
+            store.mark_all_inbox_read().map_err(store_error)?
+        } else if let Some(event_id) = params.event_id.as_deref() {
+            if event_id.trim().is_empty() {
+                return Err(RpcError::InvalidParams(
+                    "eventId must not be empty".to_string(),
+                ));
+            }
+            store.mark_inbox_event_read(event_id).map_err(store_error)?;
+            1
+        } else {
+            return Err(RpcError::InvalidParams(
+                "either eventId or all: true is required".to_string(),
+            ));
+        };
+        let unread = store.count_unread_inbox(None).map_err(store_error)?;
+        Ok(super::protocol::methods::InboxMarkReadResult { updated, unread })
+    }
+
     // ---- supervisor hooks, driven by the ACP layer (#10) ---------------
 
     /// One turn per session at a time. Refuse a prompt that would overlap a run

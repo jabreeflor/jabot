@@ -901,6 +901,15 @@ pub fn mark_inbox_read(conn: &Connection, thread_id: &str) -> Result<usize, Stor
     Ok(changed)
 }
 
+/// Mark every unread, undismissed Inbox event read (JAB-012 "Mark all read").
+pub fn mark_all_inbox_read(conn: &Connection) -> Result<usize, StoreError> {
+    let changed = conn.execute(
+        "UPDATE inbox_events SET read_at = ?1 WHERE read_at IS NULL AND dismissed_at IS NULL",
+        params![now_utc()],
+    )?;
+    Ok(changed)
+}
+
 /// One receipt per thread; a re-spawn overwrites it because the live session is
 /// the only one a resume can attach to.
 #[allow(clippy::too_many_arguments)]

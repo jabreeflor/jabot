@@ -57,6 +57,13 @@ pub const HARNESS_LIST: &str = "harness/list";
 pub const HARNESS_INSTALL: &str = "harness/install";
 pub const HARNESS_DOCTOR: &str = "harness/doctor";
 pub const INBOX_LIST: &str = "inbox/list";
+/// Mark one Inbox event or all unread Inbox events read (JAB-012).
+pub const INBOX_MARK_READ: &str = "inbox/markRead";
+/// In-app Kanban Board CRUD methods (JAB-015).
+pub const BOARD_LIST: &str = "board/list";
+pub const BOARD_CREATE: &str = "board/create";
+pub const BOARD_UPDATE: &str = "board/update";
+pub const BOARD_DELETE: &str = "board/delete";
 /// Whether this build and this Mac can put an Inbox card in front of someone
 /// who is not looking at JaBot (#27), and whether they have said yes.
 pub const NOTIFY_STATUS: &str = "notify/status";
@@ -120,6 +127,11 @@ pub const CLIENT_METHODS: &[&str] = &[
     THREAD_STATE,
     THREAD_SET_MODEL,
     INBOX_LIST,
+    INBOX_MARK_READ,
+    BOARD_LIST,
+    BOARD_CREATE,
+    BOARD_UPDATE,
+    BOARD_DELETE,
     SYNC_RESUME_FROM,
     HARNESS_LIST,
     HARNESS_DOCTOR,
@@ -3400,4 +3412,171 @@ pub struct PrMineResult {
     /// Why GitHub could not be asked, if it could not. `null` on success.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unavailable: Option<PrUnavailable>,
+}
+
+/// Mark one Inbox notification or all unread notifications read (JAB-012).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxMarkReadParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxMarkReadResult {
+    pub updated: usize,
+    pub unread: i64,
+}
+
+/// In-app Kanban Board card wire view (JAB-015).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardCardView {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub status: String,
+    pub category: String,
+    pub priority: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub linked_thread_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub linked_pr_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub linked_pr_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub linked_pr_url: Option<String>,
+    pub sort_order: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardListResult {
+    pub cards: Vec<BoardCardView>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardCreateParams {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_pr_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_pr_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_pr_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort_order: Option<i64>,
+}
+
+impl BoardCreateParams {
+    pub fn validate(&self) -> Result<(), super::error::RpcError> {
+        if self.title.trim().is_empty() {
+            return Err(super::error::RpcError::InvalidParams(
+                "title must not be empty".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Deserialize an optional nullable string field so absent => `None` (leave
+/// unchanged), `null` => `Some(None)` (clear), `"val"` => `Some(Some("val"))`.
+fn deserialize_nullable_opt<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::<String>::deserialize(deserializer)?))
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardUpdateParams {
+    pub card_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_nullable_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub linked_thread_id: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_nullable_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub linked_pr_id: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_nullable_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub linked_pr_label: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_nullable_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub linked_pr_url: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort_order: Option<i64>,
+}
+
+impl BoardUpdateParams {
+    pub fn validate(&self) -> Result<(), super::error::RpcError> {
+        if self.card_id.trim().is_empty() {
+            return Err(super::error::RpcError::InvalidParams(
+                "cardId must not be empty".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardDeleteParams {
+    pub card_id: String,
+}
+
+impl BoardDeleteParams {
+    pub fn validate(&self) -> Result<(), super::error::RpcError> {
+        if self.card_id.trim().is_empty() {
+            return Err(super::error::RpcError::InvalidParams(
+                "cardId must not be empty".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardDeleteResult {
+    pub card_id: String,
+    pub deleted: bool,
 }

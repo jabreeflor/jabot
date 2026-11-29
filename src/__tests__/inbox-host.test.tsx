@@ -177,9 +177,9 @@ async function openInbox() {
   render(<App />);
   await screen.findByRole("button", { name: "Settings" });
   await userEvent.click(
-    await screen.findByRole("button", { name: /^Inbox —/ }),
+    await screen.findByRole("button", { name: /^Notifications/ }),
   );
-  return screen.getByRole("heading", { level: 1, name: "Inbox" });
+  return screen.getByRole("heading", { level: 1, name: "Notifications" });
 }
 
 /**
@@ -222,7 +222,7 @@ describe("the Inbox on real data", () => {
     // "needs you" kinds in the same list would say one, and the phone — which
     // has always drawn `unread` — would then disagree with the Mac.
     expect(
-      await screen.findByRole("button", { name: "Inbox — 3 waiting" }),
+      await screen.findByRole("button", { name: /^Notifications — 3 waiting/ }),
     ).toBeInTheDocument();
   });
 
@@ -286,7 +286,7 @@ describe("the Inbox on real data", () => {
       await screen.findByText("Nightly NAS backup failed"),
     ).toBeInTheDocument();
     expect(
-      await screen.findByRole("button", { name: "Inbox — 4 waiting" }),
+      await screen.findByRole("button", { name: /^Notifications — 4 waiting/ }),
     ).toBeInTheDocument();
   });
 

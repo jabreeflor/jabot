@@ -13,6 +13,10 @@ import {
   type InteractionReplyResult,
 } from "./protocol";
 import {
+  BOARD_CREATE,
+  BOARD_DELETE,
+  BOARD_LIST,
+  BOARD_UPDATE,
   CREW_CREATE,
   CREW_DRAFTS,
   CREW_DRAFT_DISMISS,
@@ -35,6 +39,7 @@ import {
   HOST_HELLO,
   HOST_RPC_EVENT,
   INBOX_LIST,
+  INBOX_MARK_READ,
   JSONRPC_VERSION,
   NOTIFICATION_ACTIVATED_EVENT,
   NOTIFY_STATUS,
@@ -85,6 +90,12 @@ import {
   TOOLS_CONNECT,
   TOOLS_DISCONNECT,
   TOOLS_LIST,
+  type BoardCardView,
+  type BoardCreateParams,
+  type BoardDeleteParams,
+  type BoardDeleteResult,
+  type BoardListResult,
+  type BoardUpdateParams,
   type BotView,
   type ScheduleCreateParams,
   type SettingsSetParams,
@@ -126,6 +137,8 @@ import {
   type JsonRpcRequest,
   type InboxListParams,
   type InboxListResult,
+  type InboxMarkReadParams,
+  type InboxMarkReadResult,
   type NotificationActivated,
   type NotifyStatusResult,
   type JsonRpcResponse,
@@ -755,6 +768,30 @@ export class HostClient {
       device's very next call rather than its next connection. */
   async revokeDevice(params: DeviceRefParams): Promise<DeviceRevokeResult> {
     return this.request<DeviceRevokeResult>(DEVICE_REVOKE, params);
+  }
+
+  /** Mark one Inbox event or all unread events read (JAB-012). */
+  async markInboxRead(
+    params: InboxMarkReadParams,
+  ): Promise<InboxMarkReadResult> {
+    return this.request<InboxMarkReadResult>(INBOX_MARK_READ, params);
+  }
+
+  /** In-app Kanban Board CRUD (JAB-015). */
+  async listBoardCards(): Promise<BoardListResult> {
+    return this.request<BoardListResult>(BOARD_LIST);
+  }
+
+  async createBoardCard(params: BoardCreateParams): Promise<BoardCardView> {
+    return this.request<BoardCardView>(BOARD_CREATE, params);
+  }
+
+  async updateBoardCard(params: BoardUpdateParams): Promise<BoardCardView> {
+    return this.request<BoardCardView>(BOARD_UPDATE, params);
+  }
+
+  async deleteBoardCard(params: BoardDeleteParams): Promise<BoardDeleteResult> {
+    return this.request<BoardDeleteResult>(BOARD_DELETE, params);
   }
 
   private async request<T>(method: string, params?: unknown): Promise<T> {

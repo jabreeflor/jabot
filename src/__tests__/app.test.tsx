@@ -62,22 +62,26 @@ describe("App", () => {
     expect(screen.queryByText("This Mac · v0.1.0")).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Chief" })).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: /^Inbox —/ }),
+      screen.getByRole("button", { name: /^Notifications —/ }),
     ).toBeInTheDocument();
     expect(screen.getByLabelText("Message Chief")).toBeInTheDocument();
   });
 
-  it("moves between the crew, Inbox, and Pull Requests", async () => {
+  it("moves between Board, Notifications, Schedules, and Pull Requests", async () => {
     await renderApp();
 
-    await userEvent.click(screen.getByRole("button", { name: /Crew/ }));
+    expect(screen.queryByRole("button", { name: "Crew" })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: /^Board/ }));
     expect(
-      screen.getByRole("heading", { level: 1, name: "Your crew" }),
+      screen.getByRole("heading", { level: 1, name: "Board" }),
     ).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: /^Inbox —/ }));
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Notifications —/ }),
+    );
     expect(
-      screen.getByRole("heading", { level: 1, name: "Inbox" }),
+      screen.getByRole("heading", { level: 1, name: "Notifications" }),
     ).toBeInTheDocument();
 
     await userEvent.click(
@@ -167,7 +171,9 @@ describe("App", () => {
       screen.queryByRole("button", { name: /Auth migration/ }),
     ).not.toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: /^Inbox —/ }));
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Notifications —/ }),
+    );
     const sleeping = screen.getByText("Auth migration").closest("button");
     expect(within(sleeping!).getByText("Sleeping")).toBeInTheDocument();
   });
@@ -259,8 +265,7 @@ describe("App", () => {
   it("adds a bot by talking, not by filling the editor first", async () => {
     await renderApp();
 
-    await userEvent.click(screen.getByRole("button", { name: /Crew/ }));
-    await userEvent.click(screen.getByRole("button", { name: /Add a bot/ }));
+    await userEvent.click(screen.getByRole("button", { name: /^New bot/ }));
 
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(
@@ -417,16 +422,11 @@ describe("App", () => {
       screen.getByRole("button", { name: "Hide sidebar" }),
     ).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: /Crew/ }));
-    const recruiterCard = screen
-      .getAllByText("Bot Recruiter")
-      .find((node) => node.closest(".crew-card"))
-      ?.closest(".crew-card");
-    if (!(recruiterCard instanceof HTMLElement)) {
-      throw new Error("no Recruiter crew card");
-    }
     await userEvent.click(
-      within(recruiterCard).getByRole("button", { name: "Edit" }),
+      screen.getByRole("button", { name: /^Bot Recruiter/ }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Customize Bot Recruiter" }),
     );
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     await userEvent.keyboard("{Control>}b{/Control}");

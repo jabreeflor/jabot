@@ -76,12 +76,14 @@ function renderSidebar(over: Partial<Parameters<typeof Sidebar>[0]> = {}) {
     folders: FOLDERS,
     selection: { view: "bot", botId: "chief" } as Selection,
     inboxCount: 2,
+    actionRequiredCount: 0,
+    boardCount: 3,
     openPrCount: 4,
     userName: "Jabree Flor",
     hostLine: "This Mac · v0.1.0",
     onSelectBot: vi.fn(),
     onSelectThread: vi.fn(),
-    onOpenCrew: vi.fn(),
+    onOpenBoard: vi.fn(),
     onOpenInbox: vi.fn(),
     onOpenPullRequests: vi.fn(),
     onOpenSchedules: vi.fn(),
@@ -98,24 +100,44 @@ describe("Sidebar", () => {
   /** Pairing is a fact about this Mac, so Devices lives under Settings rather
       than as a CODE row. A preview build still has no host to ask, which is
       why the gear itself is host-only — same as before. */
-  it("does not offer Devices as its own row", () => {
+  it("does not offer Devices or the removed Crew row", () => {
     renderSidebar({ onOpenSettings: vi.fn() });
     expect(screen.queryByRole("button", { name: "Devices" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Crew" })).toBeNull();
     expect(
       screen.getByRole("button", { name: "Settings" }),
     ).toBeInTheDocument();
   });
 
-  it("keeps Crew and Settings as distinct controls", () => {
-    renderSidebar({ onOpenSettings: vi.fn() });
+  it("groups Board, Pull requests, and Schedules in the upper utility section", async () => {
+    const props = renderSidebar();
+    const utility = screen.getByRole("navigation", {
+      name: "Workspace utilities",
+    });
 
-    expect(screen.getByRole("button", { name: "Crew" })).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Settings" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: /Settings and advanced/ }),
-    ).toBeNull();
+    await userEvent.click(
+      within(utility).getByRole("button", { name: "Board — 3 open" }),
+    );
+    expect(props.onOpenBoard).toHaveBeenCalledTimes(1);
+
+    await userEvent.click(
+      within(utility).getByRole("button", { name: "Pull requests — 4 open" }),
+    );
+    expect(props.onOpenPullRequests).toHaveBeenCalledTimes(1);
+
+    await userEvent.click(
+      within(utility).getByRole("button", { name: "Schedules" }),
+    );
+    expect(props.onOpenSchedules).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses a simple plus icon for New chat", () => {
+    renderSidebar();
+    const newChat = screen.getByRole("button", { name: "New chat" });
+    const paths = newChat.querySelectorAll("svg path");
+    expect(paths).toHaveLength(2);
+    expect(paths[0]).toHaveAttribute("d", "M12 5v14");
+    expect(paths[1]).toHaveAttribute("d", "M5 12h14");
   });
 
   it("marks the Settings gear as current when the pane is open", () => {
@@ -223,24 +245,28 @@ describe("Sidebar", () => {
     expect(chief).toHaveTextContent("Route work.");
   });
 
-  it("counts what is waiting", () => {
-    renderSidebar();
+  it("counts what is waiting on the bell button and utility rows", () => {
+    renderSidebar({ inboxCount: 2, actionRequiredCount: 1 });
 
     expect(
-      screen.getByRole("button", { name: "Inbox — 2 waiting" }),
+      screen.getByRole("button", {
+        name: "Notifications — 2 waiting (1 action required)",
+      }),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Pull requests — 4 open" }),
     ).toHaveTextContent("4");
   });
 
-  it("hides the badge when nothing wants you", () => {
-    renderSidebar({ inboxCount: 0 });
+  it("hides the bell badge when nothing wants you", () => {
+    renderSidebar({ inboxCount: 0, actionRequiredCount: 0 });
 
     expect(
       screen.queryByRole("button", { name: /waiting/ }),
     ).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Inbox" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Notifications" }),
+    ).toBeInTheDocument();
   });
 
   it("filters threads by search, keeping the crew visible", async () => {
@@ -407,7 +433,7 @@ describe("Sidebar", () => {
           hostLine=""
           onSelectBot={vi.fn()}
           onSelectThread={vi.fn()}
-          onOpenCrew={vi.fn()}
+          onOpenBoard={vi.fn()}
           onOpenInbox={vi.fn()}
           onOpenPullRequests={vi.fn()}
           onOpenSchedules={vi.fn()}

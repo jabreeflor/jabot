@@ -21,6 +21,7 @@ const MIGRATIONS: &[(i32, &str)] = &[
     (14, include_str!("migrations/0014_message_reactions.sql")),
     (15, include_str!("migrations/0015_thread_branches.sql")),
     (16, include_str!("migrations/0016_extension_requests.sql")),
+    (17, include_str!("migrations/0017_board_cards.sql")),
 ];
 
 /// The schema version a freshly opened store lands on.

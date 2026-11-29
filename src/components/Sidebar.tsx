@@ -1,4 +1,4 @@
-//! The left rail. Crew on top, code below, you at the bottom.
+//! The left rail: top header & utility nav, bot chats, code sessions, and you at the bottom.
 //!
 //! Search filters the code half only. Six faces are found by looking; a dozen
 //! thread titles across four repos are not, and hiding a bot you were about to
@@ -17,12 +17,13 @@ import { BotStrip } from "./BotStrip";
 import { FolderList } from "./FolderList";
 import { initials } from "./format";
 import {
+  BellIcon,
+  BoardIcon,
   ClockIcon,
-  InboxIcon,
-  NewChatIcon,
+  GearIcon,
+  PlusIcon,
   PullRequestIcon,
   SearchIcon,
-  GearIcon,
   SidebarIcon,
 } from "./Icon";
 import type { MenuPosition } from "./ThreadContextMenu";
@@ -64,6 +65,8 @@ export function Sidebar({
   folders,
   selection,
   inboxCount,
+  actionRequiredCount = 0,
+  boardCount = 0,
   openPrCount,
   userName,
   hostLine,
@@ -73,8 +76,8 @@ export function Sidebar({
   onFolderSettings,
   onSelectBot,
   onSelectThread,
-  onOpenCrew,
   onAddBot,
+  onOpenBoard,
   onOpenInbox,
   onOpenPullRequests,
   onOpenSchedules,
@@ -89,6 +92,10 @@ export function Sidebar({
   folders: readonly FolderWithThreads[];
   selection: Selection;
   inboxCount: number;
+  /** Number of items needing direct human action (approvals, questions, failures). */
+  actionRequiredCount?: number;
+  /** Open (non-done) cards on the in-app Board, shown as a subtle count. */
+  boardCount?: number;
   openPrCount: number;
   userName: string;
   /** Transient connection status. Empty once the host is healthy. */
@@ -103,9 +110,9 @@ export function Sidebar({
   onFolderSettings?: (folderId: string) => void;
   onSelectBot: (botId: string) => void;
   onSelectThread: (threadId: string) => void;
-  onOpenCrew: () => void;
   /** Chat-first create from the bot list. */
   onAddBot?: () => void;
+  onOpenBoard: () => void;
   onOpenInbox: () => void;
   onOpenPullRequests: () => void;
   onOpenSchedules: () => void;
@@ -196,6 +203,15 @@ export function Sidebar({
     .filter(Boolean)
     .join(" ");
 
+  const bellBadgeCount = Math.max(inboxCount, actionRequiredCount);
+  const hasActionRequired = actionRequiredCount > 0;
+  const bellLabel =
+    bellBadgeCount > 0
+      ? hasActionRequired
+        ? `Notifications — ${bellBadgeCount} waiting (${actionRequiredCount} action required)`
+        : `Notifications — ${bellBadgeCount} waiting`
+      : "Notifications";
+
   return (
     <div className={open ? "sidebar-slot" : "sidebar-slot is-collapsed"}>
       <aside
@@ -209,6 +225,7 @@ export function Sidebar({
           setArmed(false);
         }}
       >
+        {/* 1. Top Header: rail toggle, search field, bell notification center */}
         <div className="sidebar-search">
           {onToggle && (
             <button
@@ -229,119 +246,149 @@ export function Sidebar({
             </button>
           )}
           {shown && (
-            <div className="field">
-              <SearchIcon />
-              <input
-                type="search"
-                value={query}
-                placeholder="Search"
-                aria-label="Search threads"
-                onChange={(event) => setQuery(event.target.value)}
-              />
-            </div>
+            <>
+              <div className="field">
+                <SearchIcon />
+                <input
+                  type="search"
+                  value={query}
+                  placeholder="Search"
+                  aria-label="Search threads"
+                  onChange={(event) => setQuery(event.target.value)}
+                />
+              </div>
+              <button
+                type="button"
+                className={
+                  hasActionRequired ? "sidebar-bell has-urgent" : "sidebar-bell"
+                }
+                aria-label={bellLabel}
+                title={bellLabel}
+                aria-current={selection.view === "inbox"}
+                onClick={onOpenInbox}
+              >
+                <BellIcon />
+                {bellBadgeCount > 0 && (
+                  <span
+                    className={
+                      hasActionRequired
+                        ? "bell-badge urgent"
+                        : "bell-badge unread"
+                    }
+                    aria-hidden="true"
+                  >
+                    {bellBadgeCount > 99 ? "99+" : bellBadgeCount}
+                  </span>
+                )}
+              </button>
+            </>
           )}
         </div>
 
         {shown && (
           <div className="sidebar-list">
-            <div className="section-header">Bot chats</div>
-            <BotStrip
-              bots={bots}
-              selection={selection}
-              onSelectBot={onSelectBot}
-              onOpenCrew={onOpenCrew}
-              onAddBot={onAddBot}
-            />
-
-            <div className="section-header">Code</div>
-
-            <button
-              type="button"
-              className="nav-row"
-              aria-current={selection.view === "new-chat"}
-              onClick={() => onNewChat(null)}
-            >
-              <span className="ic">
-                <NewChatIcon />
-              </span>
-              New chat
-            </button>
-
-            {/* The counts are folded into the label rather than left as loose
-            numerals, so "Inbox — 2 waiting" is what gets announced. */}
-            <button
-              type="button"
-              className="nav-row"
-              aria-current={selection.view === "prs"}
-              aria-label={
-                openPrCount > 0
-                  ? `Pull requests — ${openPrCount} open`
-                  : undefined
-              }
-              onClick={onOpenPullRequests}
-            >
-              <span className="ic">
-                <PullRequestIcon />
-              </span>
-              Pull requests
-              {openPrCount > 0 && (
-                <span className="count" aria-hidden="true">
-                  {openPrCount}
+            {/* 1b. Upper Utility Nav Group: Board, Pull requests, Schedules */}
+            <nav className="sidebar-utility" aria-label="Workspace utilities">
+              <button
+                type="button"
+                className="nav-row utility-row"
+                aria-current={selection.view === "board"}
+                aria-label={
+                  boardCount > 0 ? `Board — ${boardCount} open` : undefined
+                }
+                onClick={onOpenBoard}
+              >
+                <span className="ic">
+                  <BoardIcon />
                 </span>
-              )}
-            </button>
+                Board
+                {boardCount > 0 && (
+                  <span className="count" aria-hidden="true">
+                    {boardCount}
+                  </span>
+                )}
+              </button>
 
-            <button
-              type="button"
-              className="nav-row"
-              aria-current={selection.view === "inbox"}
-              aria-label={
-                inboxCount > 0 ? `Inbox — ${inboxCount} waiting` : undefined
-              }
-              onClick={onOpenInbox}
-            >
-              <span className="ic">
-                <InboxIcon />
-              </span>
-              Inbox
-              {inboxCount > 0 && (
-                <span className="badge" aria-hidden="true">
-                  {inboxCount}
+              <button
+                type="button"
+                className="nav-row utility-row"
+                aria-current={selection.view === "prs"}
+                aria-label={
+                  openPrCount > 0
+                    ? `Pull requests — ${openPrCount} open`
+                    : undefined
+                }
+                onClick={onOpenPullRequests}
+              >
+                <span className="ic">
+                  <PullRequestIcon />
                 </span>
+                Pull requests
+                {openPrCount > 0 && (
+                  <span className="count" aria-hidden="true">
+                    {openPrCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                className="nav-row utility-row"
+                aria-current={selection.view === "schedules"}
+                onClick={onOpenSchedules}
+              >
+                <span className="ic">
+                  <ClockIcon />
+                </span>
+                Schedules
+              </button>
+            </nav>
+
+            {/* 2. Bot chats Section */}
+            <div className="sidebar-section">
+              <div className="section-header">Bot chats</div>
+              <BotStrip
+                bots={bots}
+                selection={selection}
+                onSelectBot={onSelectBot}
+                onAddBot={onAddBot}
+              />
+            </div>
+
+            {/* 3. Code / Sessions Section */}
+            <div className="sidebar-section">
+              <div className="section-header">Code</div>
+
+              <button
+                type="button"
+                className="nav-row new-chat-row"
+                aria-current={selection.view === "new-chat"}
+                onClick={() => onNewChat(null)}
+              >
+                <span className="ic">
+                  <PlusIcon />
+                </span>
+                New chat
+              </button>
+
+              <FolderList
+                folders={visibleFolders}
+                selection={selection}
+                leavingThreadIds={leavingThreadIds}
+                onSelectThread={onSelectThread}
+                onNewThread={onNewChat}
+                onFolderSettings={onFolderSettings}
+                onThreadMenu={onThreadMenu}
+              />
+              {query && visibleFolders.length === 0 && (
+                <div className="page-empty">No threads match “{query}”.</div>
               )}
-            </button>
-
-            {/* Under the Inbox on purpose: a schedule's whole output *is* an
-            Inbox card, so the two belong next to each other. */}
-            <button
-              type="button"
-              className="nav-row"
-              aria-current={selection.view === "schedules"}
-              onClick={onOpenSchedules}
-            >
-              <span className="ic">
-                <ClockIcon />
-              </span>
-              Schedules
-            </button>
-
-            <FolderList
-              folders={visibleFolders}
-              selection={selection}
-              leavingThreadIds={leavingThreadIds}
-              onSelectThread={onSelectThread}
-              onNewThread={onNewChat}
-              onFolderSettings={onFolderSettings}
-              onThreadMenu={onThreadMenu}
-            />
-            {query && visibleFolders.length === 0 && (
-              <div className="page-empty">No threads match “{query}”.</div>
-            )}
-            {!query && foldersEmpty && (
-              <div className="page-empty">
-                No folders yet. Add one to start a code thread in it.
-              </div>
-            )}
+              {!query && foldersEmpty && (
+                <div className="page-empty">
+                  No folders yet. Add one to start a code thread in it.
+                </div>
+              )}
+            </div>
           </div>
         )}
 

@@ -387,6 +387,8 @@ export interface InboxCard {
   title: string;
   summary: string;
   createdAt: string;
+  /** ISO-8601 when marked read; null/undefined means unread. */
+  readAt?: string | null;
   source: CardSource;
   detail?: InboxDetail;
 }
@@ -484,6 +486,41 @@ export interface NewChatDraft {
   model?: string | null;
 }
 
+/** Explicit kanban column status for an in-app Board card (JAB-015). */
+export type BoardStatus =
+  "backlog" | "ready" | "in_progress" | "in_review" | "done";
+
+export type BoardPriority = "P1" | "P2" | "P3";
+
+/** One task card on the in-app Kanban Board (JAB-015). */
+export interface BoardCard {
+  id: string;
+  title: string;
+  description: string;
+  status: BoardStatus;
+  category: string;
+  priority: BoardPriority;
+  linkedThreadId?: string;
+  linkedPrId?: string;
+  linkedPrLabel?: string;
+  linkedPrUrl?: string;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BoardCardDraft {
+  title: string;
+  description: string;
+  status: BoardStatus;
+  category: string;
+  priority: BoardPriority;
+  linkedThreadId?: string | null;
+  linkedPrId?: string | null;
+  linkedPrLabel?: string | null;
+  linkedPrUrl?: string | null;
+}
+
 /**
  * What the main pane is showing. Navigation state, not host data — but it is
  * the sidebar's prop, so it lives with the other contracts.
@@ -492,7 +529,7 @@ export type Selection =
   | { view: "bot"; botId: string }
   | { view: "thread"; threadId: string }
   | { view: "new-chat"; folderId: string | null }
-  | { view: "crew" }
+  | { view: "board" }
   | { view: "inbox" }
   | { view: "prs" }
   | { view: "schedules" }
