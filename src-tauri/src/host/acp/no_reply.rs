@@ -127,10 +127,9 @@ pub(crate) fn rejects_model(text: &str, pin: &str) -> bool {
     }
 }
 
-fn classify(stderr: &str) -> Option<Kind> {
-    let lower = stderr.to_ascii_lowercase();
-    if matches_any(
-        &lower,
+pub(crate) fn authentication_error(text: &str) -> bool {
+    matches_any(
+        &text.to_ascii_lowercase(),
         &[
             "not logged in",
             "not authenticated",
@@ -140,6 +139,11 @@ fn classify(stderr: &str) -> Option<Kind> {
             "please run claude",
             "run `claude` once",
             "authentication failed",
+            "authentication required",
+            "unauthenticated",
+            "login required",
+            "log in required",
+            "sign-in required",
             "invalid api key",
             "invalid x-api-key",
             "missing api key",
@@ -148,9 +152,14 @@ fn classify(stderr: &str) -> Option<Kind> {
             "sign in",
             "signin required",
         ],
-    ) {
+    )
+}
+
+fn classify(stderr: &str) -> Option<Kind> {
+    if authentication_error(stderr) {
         return Some(Kind::NotSignedIn);
     }
+    let lower = stderr.to_ascii_lowercase();
     if matches_any(
         &lower,
         &[

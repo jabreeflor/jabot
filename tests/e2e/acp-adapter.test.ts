@@ -196,26 +196,44 @@ describe("adapter spawn", () => {
       ).toEqual(["sonnet", "opus"]);
     },
   );
-  it("preserves a saved pin when initialization fails authentication", async () => {
-    const { client } = await connected({ persistent: true });
-    const model = "gemini-3.5-flash";
-    await client.saveSettings({ harnessDefaults: { gemini: { model } } });
-    const t = await client.openThread({
-      harnessId: "gemini",
-      title: "Login required",
-      cwd: tmpdir(),
-      runtime: fakeAcpRuntime("auth-fail"),
-    });
-    await expect(
-      client.prompt({ threadId: t.threadId, content: "hi" }),
-    ).rejects.toThrow(/not authenticated/);
-    expect((await client.threadState({ threadId: t.threadId })).model).toBe(
-      model,
-    );
-    expect((await client.settings()).harnessDefaults?.gemini?.model).toBe(
-      model,
-    );
-  });
+  it.each([
+    ["gemini", "gemini-3.5-flash", "auth-fail", /not authenticated/],
+    [
+      "gemini",
+      "gemini-3.5-flash",
+      "auth-with-model-warning",
+      /not authenticated/,
+    ],
+    [
+      "agy",
+      "gemini-4-neon-high",
+      "model-with-auth-warning",
+      /unsupported model/,
+    ],
+  ] as const)(
+    "preserves the pin and original error for %s %s with %s",
+    async (harnessId, model, mode, originalError) => {
+      const { client } = await connected({ persistent: true });
+      await client.saveSettings({
+        harnessDefaults: { [harnessId]: { model } },
+      });
+      const t = await client.openThread({
+        harnessId,
+        title: "Login required",
+        cwd: tmpdir(),
+        runtime: fakeAcpRuntime(mode),
+      });
+      await expect(
+        client.prompt({ threadId: t.threadId, content: "hi" }),
+      ).rejects.toThrow(originalError);
+      expect((await client.threadState({ threadId: t.threadId })).model).toBe(
+        model,
+      );
+      expect(
+        (await client.settings()).harnessDefaults?.[harnessId]?.model,
+      ).toBe(model);
+    },
+  );
 
   it("distinguishes an explicit harness default from an omitted model on the wire", async () => {
     const { client, host } = await connected({ persistent: true });

@@ -23,7 +23,7 @@
 
 use std::path::Path;
 
-use super::super::acp::no_reply::{read_log_excerpt, rejects_model};
+use super::super::acp::no_reply::{authentication_error, rejects_model};
 use super::super::acp::{HarnessRuntime, Inbound};
 use super::super::harness::doctor::advertised_models;
 use super::super::lifecycle::receipt::drift;
@@ -245,14 +245,18 @@ impl HostSession {
                 let Some(rejected) = pin else { return Err(err) };
                 let message = err.to_string();
                 let launch = matches!(runtime.id.as_str(), "gemini" | "copilot" | "cursor");
-                let stderr = launch.then(|| read_log_excerpt(&conn.log_path)).flatten();
+                if authentication_error(&message) {
+                    return Err(err);
+                }
+                let stderr = std::fs::read_to_string(&conn.log_path).unwrap_or_default();
+                if authentication_error(&stderr) {
+                    return Err(err);
+                }
                 let rejected_model = rejects_model(&message, rejected)
-                    || stderr
-                        .as_deref()
-                        .is_some_and(|text| rejects_model(text, rejected));
+                    || (launch && rejects_model(&stderr, rejected));
                 // Some CLIs exit silently during argument parsing. In that case
                 // require the unpinned handshake's inventory to confirm retirement.
-                let silent_exit = launch && stderr.is_none() && !conn.is_alive();
+                let silent_exit = launch && stderr.trim().is_empty() && !conn.is_alive();
                 if !rejected_model && !silent_exit {
                     return Err(err);
                 }

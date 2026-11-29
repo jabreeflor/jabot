@@ -172,6 +172,13 @@ fn main() {
         let method = msg["method"].as_str().unwrap_or("");
         let id = msg.get("id").cloned();
         match method {
+            "initialize"
+                if mode == "auth-with-model-warning"
+                    && std::env::args().any(|arg| arg == "--model") =>
+            {
+                eprintln!("warning: unsupported model in an unrelated profile");
+                reply_error(&mut stdout, id, -32000, "not authenticated");
+            }
             "initialize" if mode == "auth-fail" => reply_error(
                 &mut stdout,
                 id,
@@ -226,6 +233,11 @@ fn main() {
                     continue;
                 }
                 eprintln!("session_new={}", msg["params"]);
+                if mode == "model-with-auth-warning" && msg["params"]["model"].is_string() {
+                    eprintln!("login required");
+                    reply_error(&mut stdout, id, -32602, "unsupported model");
+                    continue;
+                }
                 if mode == "auth-fail" {
                     error(
                         &mut stdout,
