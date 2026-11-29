@@ -59,6 +59,22 @@ function feed(
   );
 }
 
+it("renders a durable model retirement notice without starting a turn", () => {
+  const stream = feed([
+    {
+      sessionUpdate: "state_update",
+      jabot: { event: "model_retired", model: "old-model" },
+    },
+  ]);
+  render(<Transcript items={stream.items} />);
+  expect(
+    screen.getByText(
+      "Model old-model is unavailable. Using the harness default.",
+    ),
+  ).toBeInTheDocument();
+  expect(stream.busy).toBe(false);
+});
+
 const last = (items: readonly TranscriptItem[]) => items[items.length - 1];
 
 const text = (value: string) => ({
@@ -904,7 +920,7 @@ describe("LiveThreadView", () => {
         thread={THREAD}
         harnesses={HARNESSES.map((harness) => ({
           ...harness,
-          models: [],
+          models: undefined,
         }))}
         host={HOST}
       />,

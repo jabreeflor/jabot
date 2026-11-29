@@ -232,6 +232,8 @@ mod tests {
     fn open_botless(session: &mut HostSession, thread_id: &str) {
         session
             .thread_open(ThreadOpenParams {
+                effort: None,
+                permission_mode: None,
                 thread_id: Some(thread_id.into()),
                 title: "Auth".into(),
                 cwd: std::env::temp_dir().to_string_lossy().into_owned(),

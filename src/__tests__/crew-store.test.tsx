@@ -615,7 +615,9 @@ describe("App, once the host has answered with a crew", () => {
       await screen.findByRole("button", { name: "Open sign-in" });
 
       toolAnswer = TOOLS;
-      await vi.advanceTimersByTimeAsync(2_500);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_500);
+      });
       await waitFor(() =>
         expect(
           screen.getByRole("button", { name: "Connect Notion" }),
@@ -623,7 +625,9 @@ describe("App, once the host has answered with a crew", () => {
       );
 
       const settled = listTools.mock.calls.length;
-      await vi.advanceTimersByTimeAsync(6_000);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6_000);
+      });
       expect(listTools.mock.calls.length).toBe(settled);
     } finally {
       vi.useRealTimers();

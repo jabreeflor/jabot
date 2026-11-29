@@ -307,6 +307,10 @@ fn handle(session: &mut HostSession, request: &JsonRpcRequest) -> Result<Value, 
             session.require_hello()?;
             to_value(session.notify_status())
         }
+        super::protocol::methods::HOST_TARGETS => {
+            session.require_hello()?;
+            to_value(session.host_targets()?)
+        }
         HARNESS_LIST => {
             session.require_hello()?;
             to_value(session.harness_list()?)

@@ -11,7 +11,7 @@
  * fixtures, and Archive dismissed a fixture id the host had never heard of.
  * Each case below fails on that shell.
  */
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -376,13 +376,15 @@ describe("the Inbox on real data", () => {
       unread: 4,
     });
 
-    for (const handler of handlers) {
-      handler({
-        jsonrpc: "2.0",
-        method: INBOX_RESURFACE,
-        params: { threadId: "t-nas", reason: "failed" },
-      });
-    }
+    await act(async () => {
+      for (const handler of handlers) {
+        handler({
+          jsonrpc: "2.0",
+          method: INBOX_RESURFACE,
+          params: { threadId: "t-nas", reason: "failed" },
+        });
+      }
+    });
 
     expect(
       await screen.findByText("Nightly NAS backup failed"),

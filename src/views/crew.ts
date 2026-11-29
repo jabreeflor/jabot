@@ -112,6 +112,7 @@ export function harnessCard(card: HarnessCardView): HarnessCard {
     blurb: card.blurb,
     accent: card.accent,
     installHint: card.installHint,
+    models: card.models,
     supportsModels: card.supportsModels,
     declaredCapabilities: card.declaredCapabilities,
     accountIsolation: card.accountIsolation,

@@ -28,6 +28,7 @@ mod settings;
 mod store;
 mod summary;
 mod supervisor;
+mod targets;
 mod tools;
 mod transcript;
 
@@ -211,6 +212,7 @@ pub struct HostSession {
     /// (#28). RAM, and rightly so — it describes one turn, and the post-turn
     /// `gh` fallback is what covers a turn a restart interrupted.
     pr_watch: pr::PrWatchMap,
+    discovery: targets::Discovery,
     lifecycle: LifecycleState,
     /// Keep-alive, resume, and what this launch found on the ledger (#21).
     supervisor: SupervisorState,
@@ -340,6 +342,7 @@ impl HostSession {
             prompt_queue: HashMap::new(),
             cancel_requested: HashMap::new(),
             pr_watch: HashMap::new(),
+            discovery: Default::default(),
             lifecycle: LifecycleState::from_env(),
             supervisor: SupervisorState::from_env(),
             pairing: pairing::PairingState::default(),

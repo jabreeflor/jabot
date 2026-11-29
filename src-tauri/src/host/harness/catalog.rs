@@ -163,6 +163,67 @@ pub struct HarnessCapabilities {
     pub notes: Option<String>,
 }
 
+pub fn fallback_models(id: &str) -> Option<Vec<String>> {
+    let models: &[&str] = match id {
+        "claude" => &[
+            "opus",
+            "sonnet",
+            "haiku",
+            "claude-opus-5-5",
+            "claude-sonnet-5-5",
+            "claude-haiku-4-5",
+        ],
+        "codex" => &[
+            "gpt-6.2-sol",
+            "gpt-6.2-astra",
+            "gpt-6.1-sol",
+            "gpt-6.1-terra",
+            "gpt-6-astra",
+            "gpt-6-sol",
+        ],
+        "aider" | "opencode" | "hermes" | "pi" => {
+            &["anthropic/claude-sonnet-5-5", "openai/gpt-6.2-sol"]
+        }
+        "copilot" => &["claude-sonnet-5-5", "gpt-6.2-sol"],
+        "cursor" => &["auto"],
+        "gemini" => &[
+            "gemini-3.1-pro-preview",
+            "gemini-3.5-flash",
+            "gemini-3.8-flash",
+            "gemini-2.5-pro",
+            "gemini-3.1-flash-lite",
+        ],
+        "agy" => &[
+            "gemini-4-neon-high",
+            "gemini-4-neon-xhigh",
+            "gemini-4-neon-medium",
+            "gemini-4-neon-low",
+            "gemini-4-carbon-high",
+            "gemini-4-argon-high",
+            "gemini-3.8-flash-high",
+            "claude-opus-5-5-high",
+            "claude-sonnet-5-5-high",
+        ],
+        _ => return None,
+    };
+    Some(models.iter().map(|s| s.to_string()).collect())
+}
+
+pub fn effort_levels(id: &str) -> &[&str] {
+    match id {
+        "codex" | "claude" | "agy" => &["low", "medium", "high", "xhigh"],
+        _ => &[],
+    }
+}
+pub fn permission_modes(id: &str) -> &[&str] {
+    match id {
+        "claude" => &["default", "acceptEdits", "auto"],
+        "agy" => &["default", "acceptEdits", "auto", "yolo"],
+        "codex" => &["default", "auto", "yolo"],
+        "gemini" => &["default", "acceptEdits", "yolo"],
+        _ => &["default"],
+    }
+}
 impl HarnessDescriptor {
     /// What `thread/open` snapshots and what the supervisor spawns, for one
     /// resolved candidate.
@@ -187,6 +248,8 @@ impl HarnessDescriptor {
                 .map(|(key, value)| (key.to_string(), value.to_string()))
                 .collect();
         RuntimeSpec {
+            effort: None,
+            permission_mode: None,
             command: launch.command.clone(),
             args: Some(launch.args.clone()),
             env: (!env.is_empty()).then_some(env),
@@ -218,6 +281,15 @@ impl HarnessDescriptor {
             session_scope: self.session_scope,
             reserved: is_reserved(&self.id),
             supports_models: self.supports_models,
+            models: fallback_models(&self.id),
+            effort_levels: effort_levels(&self.id)
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            permission_modes: permission_modes(&self.id)
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
             declared_capabilities: self.declared_capabilities.clone(),
             account_isolation: self.account_isolation.clone(),
             capabilities: self.capabilities.clone().map(Into::into),
@@ -337,7 +409,7 @@ const SHIPPED: &[Compiled] = &[
             "Run `codex login`.",
         ),
         session_scope: SessionScope::Thread,
-        supports_models: false,
+        supports_models: true,
         declared_capabilities: &[],
         account_isolation: None,
     },
@@ -361,7 +433,7 @@ const SHIPPED: &[Compiled] = &[
         // login-status command to ask; claiming otherwise would be a guess.
         readiness: CompiledReadiness::Binary,
         session_scope: SessionScope::Thread,
-        supports_models: false,
+        supports_models: true,
         declared_capabilities: &[],
         account_isolation: None,
     },
@@ -419,7 +491,7 @@ const SHIPPED: &[Compiled] = &[
         capability_notes: None,
         readiness: CompiledReadiness::Inspect(InspectKind::Copilot),
         session_scope: SessionScope::Thread,
-        supports_models: false,
+        supports_models: true,
         declared_capabilities: &[],
         account_isolation: None,
     },
@@ -446,7 +518,25 @@ const SHIPPED: &[Compiled] = &[
         ),
         readiness: CompiledReadiness::Inspect(InspectKind::Gemini),
         session_scope: SessionScope::Thread,
-        supports_models: false,
+        supports_models: true,
+        declared_capabilities: &[],
+        account_isolation: None,
+    },
+    Compiled {
+        id: "agy",
+        label: "Antigravity CLI",
+        blurb: "Google Antigravity over native ACP",
+        accent: "var(--h-gemini)",
+        tier: HarnessTier::Shipped,
+        launches: &[("agy", &["acp", "--stdio"], false)],
+        cli: &["agy"],
+        env: &[],
+        install_hint: "Install Antigravity CLI and sign in with agy.",
+        install_url: "https://antigravity.google/",
+        capability_notes: Some("Model variants include effort. Session restoration is negotiated over ACP."),
+        readiness: CompiledReadiness::Command("agy", &["acp", "--help"], HarnessStatus::AdapterOutdated, "Update Antigravity CLI to a build with agy acp."),
+        session_scope: SessionScope::Thread,
+        supports_models: true,
         declared_capabilities: &[],
         account_isolation: None,
     },
@@ -478,7 +568,7 @@ const PRESETS: &[Compiled] = &[
             "Run `hermes acp --setup` to choose a provider and model.",
         ),
         session_scope: SessionScope::Profile,
-        supports_models: false,
+        supports_models: true,
         declared_capabilities: &[],
         account_isolation: None,
     },
@@ -505,7 +595,7 @@ const PRESETS: &[Compiled] = &[
         // found. Binary here is only the last-resort "it is on PATH" answer.
         readiness: CompiledReadiness::Binary,
         session_scope: SessionScope::Thread,
-        supports_models: false,
+        supports_models: true,
         declared_capabilities: &[],
         account_isolation: None,
     },
@@ -520,7 +610,7 @@ const PRESETS: &[Compiled] = &[
         env: &[],
         install_hint: "Install OpenClaw and run `openclaw onboard --install-daemon`.",
         install_url: "https://docs.openclaw.ai/tools/acp-agents",
-        capability_notes: None,
+        capability_notes: Some("Model selection belongs to the remote Gateway agent profile."),
         // `openclaw acp` is a bridge to a long-lived Gateway. On PATH and
         // Gateway down, it is a false ready: the binary answers and every
         // session fails. The daemon socket is the honest question.
@@ -650,6 +740,7 @@ impl From<HarnessCapabilities> for HarnessCapabilitiesView {
 
 fn capabilities_for(id: &str) -> Option<HarnessCapabilities> {
     match id {
+        "agy" => Some(HarnessCapabilities { streaming:true, tool_events:true, permissions:true, cancel:true, resume:false, notes:Some("Restoration depends on the installed ACP version.".into()) }),
         "copilot" => Some(HarnessCapabilities {
             streaming: true,
             tool_events: true,
@@ -694,7 +785,7 @@ mod tests {
         let ids: Vec<_> = SHIPPED.iter().map(|c| c.id).collect();
         assert_eq!(
             ids,
-            ["claude", "codex", "pi", "opencode", "copilot", "gemini"]
+            ["claude", "codex", "pi", "opencode", "copilot", "gemini", "agy"]
         );
         for id in ids {
             assert!(is_reserved(id), "{id} must be reserved");
