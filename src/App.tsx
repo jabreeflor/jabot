@@ -879,11 +879,13 @@ function AppShell({
             // Hold Start until the chips can show the real defaults and the
             // real capabilities. A failed read settles it too: effort and
             // permission go on the wire explicitly, so the host never fills
-            // them in behind the chip, and the window should not hang.
+            // them in behind the chip, and the window should not hang. The
+            // catalog's readiness is `harness/list`'s own — not `crew.error`,
+            // which a `tools/list` failure sets while the catalog is pending.
             settingsReady={
               !client ||
               ((settings.settings !== null || settings.error !== null) &&
-                (crew.harnesses !== null || crew.error !== null))
+                crew.harnessesSettled)
             }
             host={host}
             hostTargets={hostTargets.targets}
@@ -941,6 +943,7 @@ function AppShell({
             tools={[...toolChips, ...hostToolChips]}
             harnesses={harnesses}
             harnessCatalogLoaded={!client || crew.harnesses !== null}
+            onRefreshHarnesses={client ? crew.refreshHarnesses : undefined}
             hostThreads={hostThreads}
             resolvedThread={resolved}
             selection={selection}
@@ -1107,6 +1110,7 @@ function MainView({
   tools,
   harnesses,
   harnessCatalogLoaded,
+  onRefreshHarnesses,
   hostThreads,
   resolvedThread,
   selection,
@@ -1163,6 +1167,8 @@ function MainView({
   harnesses: readonly HarnessCard[];
   /** Whether `harnesses` is the host's catalog rather than the stand-in. */
   harnessCatalogLoaded: boolean;
+  /** Re-read the catalog; absent without a host. */
+  onRefreshHarnesses?: () => Promise<readonly HarnessCard[]>;
   /** Rows the host owns. Looked up before the fixtures, because a folder the
       host registered lists threads the mock reducer has never heard of. */
   hostThreads: readonly ThreadSummary[];
@@ -1232,6 +1238,7 @@ function MainView({
           settings={settings.settings}
           harnesses={harnesses}
           harnessCatalogLoaded={harnessCatalogLoaded}
+          onRefreshHarnesses={onRefreshHarnesses}
           error={settings.error}
           // The promise is handed to the pane rather than resolved here: it
           // keeps what was typed and shows the host's own refusal, which is

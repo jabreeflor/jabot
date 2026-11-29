@@ -174,3 +174,56 @@ export function nextHarnessDefaults(
   }
   return next;
 }
+
+/** The host's refusal for a `harnessDefaults` map naming a harness it no
+    longer lists. */
+const UNKNOWN_HARNESS = /Unknown harness/;
+
+/**
+ * Save one harness's default, surviving a catalog that changed underneath the
+ * pane.
+ *
+ * The map is reconciled against `harnesses`, the catalog Settings drew. If a
+ * custom harness file was deleted after that catalog loaded, the map still
+ * names it and the host refuses the whole save with `Unknown harness <id>` —
+ * an edit to Codex failing because of a harness that is gone. So on that one
+ * refusal, `refresh` re-reads `harness/list` (and is expected to update the
+ * displayed catalog), the map is reconciled against the fresh answer, and the
+ * save is tried once more. Any other refusal, or a second one, is the host's
+ * sentence and goes back to the caller unchanged.
+ */
+export async function saveHarnessDefaults<T>({
+  current,
+  harnesses,
+  harnessId,
+  patch,
+  save,
+  refresh,
+}: {
+  current: Record<string, HarnessDefault> | undefined;
+  harnesses: readonly HarnessCard[];
+  harnessId: string;
+  patch: HarnessDefault;
+  save: (params: {
+    harnessDefaults: Record<string, HarnessDefault>;
+  }) => Promise<T>;
+  refresh?: () => Promise<readonly HarnessCard[]>;
+}): Promise<T> {
+  try {
+    return await save({
+      harnessDefaults: nextHarnessDefaults(
+        current,
+        harnesses,
+        harnessId,
+        patch,
+      ),
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (!refresh || !UNKNOWN_HARNESS.test(message)) throw err;
+    const fresh = await refresh();
+    return save({
+      harnessDefaults: nextHarnessDefaults(current, fresh, harnessId, patch),
+    });
+  }
+}

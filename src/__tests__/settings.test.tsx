@@ -557,6 +557,71 @@ describe("SettingsView, harness defaults", () => {
     });
   });
 
+  /** Codex review on #321: the custom harness is deleted *after* Settings
+      loaded its catalog, so the displayed catalog still lists it and the
+      first save names it. The host refuses with `Unknown harness`; the pane
+      re-reads the catalog, reconciles against it, and retries once. */
+  it("refreshes the catalog and retries when a save names a harness that has since gone", async () => {
+    const custom = {
+      ...harnesses[0],
+      id: "my-engine",
+      label: "My Engine",
+      reserved: false,
+    };
+    const onSave = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Unknown harness my-engine"))
+      .mockResolvedValue(SETTINGS);
+    const onRefreshHarnesses = vi.fn(async () => harnesses);
+    draw({
+      harnesses: [...harnesses, custom],
+      onSave,
+      onRefreshHarnesses,
+      settings: {
+        ...SETTINGS,
+        harnessDefaults: { "my-engine": { effort: "low" } },
+      },
+    });
+    await openHarnesses();
+
+    await userEvent.click(
+      screen.getByRole("button", { name: /Default effort for Codex/ }),
+    );
+    await userEvent.click(screen.getByRole("option", { name: "High" }));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2));
+    expect(onSave).toHaveBeenNthCalledWith(1, {
+      harnessDefaults: {
+        "my-engine": { effort: "low" },
+        codex: { effort: "high" },
+      },
+    });
+    expect(onRefreshHarnesses).toHaveBeenCalledTimes(1);
+    expect(onSave).toHaveBeenNthCalledWith(2, {
+      harnessDefaults: { codex: { effort: "high" } },
+    });
+    expect(await screen.findByText("Saved.")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("does not retry a refusal that is not about a missing harness", async () => {
+    const onSave = vi.fn(async () => {
+      throw new Error("harnessDefaults.codex.effort: bogus");
+    });
+    const onRefreshHarnesses = vi.fn(async () => harnesses);
+    draw({ harnesses, onSave, onRefreshHarnesses });
+    await openHarnesses();
+
+    await userEvent.click(
+      screen.getByRole("button", { name: /Default effort for Codex/ }),
+    );
+    await userEvent.click(screen.getByRole("option", { name: "High" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/bogus/);
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onRefreshHarnesses).not.toHaveBeenCalled();
+  });
+
   /** The stand-in catalog has no custom harnesses, so reconciling against it
       would throw their defaults away. Edits wait for the host's list. */
   it("holds default edits until the host's harness catalog lands", async () => {

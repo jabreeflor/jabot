@@ -353,6 +353,74 @@ describe("App", () => {
     }
   });
 
+  /**
+   * `harness/list` settles Start on its own answer. `tools/list` failing sets
+   * the crew's shared error while the catalog is still in flight, and that
+   * must not read as "the catalog is settled" — the chips would be drawn from
+   * the compiled-in defaults and Start would go out on them.
+   */
+  it("holds Start while harness/list is pending even if tools/list fails", async () => {
+    // Every caller's request, not just the last: the onboarding gate asks for
+    // the catalog too.
+    const answerHarnesses: Array<() => void> = [];
+    const client = {
+      disconnect: vi.fn(),
+      onNotification: vi.fn(() => () => {}),
+      listCrew: vi.fn(async () => ({
+        bots: [],
+        templates: [],
+        hostTools: [],
+      })),
+      listTools: vi.fn(async () => {
+        throw new Error("tools/list exploded");
+      }),
+      listHarnesses: vi.fn(
+        () =>
+          new Promise((resolve) => {
+            answerHarnesses.push(() =>
+              resolve({
+                harnesses: [
+                  {
+                    id: "claude",
+                    label: "Claude Code",
+                    blurb: "Anthropic's coding agent",
+                    accent: "var(--h-claude)",
+                    tier: "shipped",
+                    command: "claude-agent-acp",
+                    args: [],
+                    sessionScope: "thread",
+                    reserved: true,
+                  },
+                ],
+                issues: [],
+              }),
+            );
+          }),
+      ),
+    } as unknown as HostClient;
+    connected.mockResolvedValue({ client, hello: HELLO });
+    await renderApp();
+    await waitFor(() => expect(client.listTools).toHaveBeenCalled());
+
+    await userEvent.click(screen.getByRole("button", { name: "New chat" }));
+    await userEvent.type(
+      screen.getByLabelText("Plan, build, or describe a change"),
+      "Fix the flaky test",
+    );
+    // Let the rejected tools/list land: crew.error is set by now.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).toBeDisabled(),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+
+    // The catalog answering is what releases it.
+    answerHarnesses.forEach((answer) => answer());
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).toBeEnabled(),
+    );
+  });
+
   it("says the host is unreachable rather than pretending it is there", async () => {
     connected.mockRejectedValue(new Error("no Tauri bridge"));
     render(<App />);

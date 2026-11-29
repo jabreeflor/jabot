@@ -190,6 +190,16 @@ export interface Crew {
   /** Chief's host tools, so the grid can name them instead of printing ids. */
   hostTools: ToolOption[] | null;
   harnesses: HarnessCard[] | null;
+  /** True once `harness/list` itself has answered, either way. Tracked apart
+      from `error` because `error` is shared with `crew/list` and `tools/list`:
+      a tools failure while the catalog is still in flight must not read as
+      "the catalog is settled". Never goes back to false on a reload — the
+      previous answer is still on screen while the next one is in flight. */
+  harnessesSettled: boolean;
+  /** Re-read `harness/list` now and show it. Resolves with the fresh cards so
+      a caller can reconcile against them without waiting for a render —
+      Settings uses it when a save names a harness that has since gone. */
+  refreshHarnesses: () => Promise<HarnessCard[]>;
   error: string | null;
   reload: () => void;
   /** Create when `botId` is null, else patch. Resolves with the saved record
@@ -280,6 +290,7 @@ export function useCrew(client: HostClient | null): Crew {
   const [crew, setCrew] = useState<CrewListResult | null>(null);
   const [tools, setTools] = useState<ToolOption[] | null>(null);
   const [harnesses, setHarnesses] = useState<HarnessCard[] | null>(null);
+  const [harnessesSettled, setHarnessesSettled] = useState(false);
   // Held apart from `harnesses` rather than folded into it on arrival, because
   // the two calls race and either can land first: the catalog is three fields
   // out of SQLite, the probe is vendor CLIs on disk, and neither ordering is
@@ -300,17 +311,28 @@ export function useCrew(client: HostClient | null): Crew {
     // Guarded as a whole, method lookup included: a transport that predates
     // these methods should leave the shell on its fixtures rather than take
     // the render down.
+    // The catalog settles on its own answer, not on the group's: New Chat
+    // holds Start until the catalog has spoken, and a `tools/list` failure
+    // says nothing about whether it has.
+    const harnessCall = (async () => client.listHarnesses())();
+    harnessCall
+      .then(
+        (harnessList) => {
+          if (!cancelled) setHarnesses(harnessList.harnesses.map(harnessCard));
+        },
+        () => {
+          // Surfaced through `error` by the group below.
+        },
+      )
+      .finally(() => {
+        if (!cancelled) setHarnessesSettled(true);
+      });
     (async () =>
-      Promise.all([
-        client.listCrew(),
-        client.listTools(),
-        client.listHarnesses(),
-      ]))()
-      .then(([listed, toolList, harnessList]) => {
+      Promise.all([client.listCrew(), client.listTools(), harnessCall]))()
+      .then(([listed, toolList]) => {
         if (cancelled) return;
         setCrew(listed);
         setTools(toolList.tools.map(toolOption));
-        setHarnesses(harnessList.harnesses.map(harnessCard));
         setError(null);
       })
       .catch((err: unknown) => {
@@ -360,6 +382,13 @@ export function useCrew(client: HostClient | null): Crew {
   }, [client, draftGeneration]);
 
   const reload = useCallback(() => setGeneration((n) => n + 1), []);
+  const refreshHarnesses = useCallback(async () => {
+    if (!client) throw new Error("No host connection.");
+    const cards = (await client.listHarnesses()).harnesses.map(harnessCard);
+    setHarnesses(cards);
+    setHarnessesSettled(true);
+    return cards;
+  }, [client]);
   const reloadDrafts = useCallback(() => setDraftGeneration((n) => n + 1), []);
 
   const save = useCallback(
@@ -515,6 +544,8 @@ export function useCrew(client: HostClient | null): Crew {
     tools,
     hostTools: crew ? crew.hostTools.map(hostToolOption) : null,
     harnesses: readyHarnesses,
+    harnessesSettled,
+    refreshHarnesses,
     error,
     reload,
     save,

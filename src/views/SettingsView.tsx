@@ -48,7 +48,7 @@ import {
   hasEffort,
   hasPermissionChoice,
   modelAvailable,
-  nextHarnessDefaults,
+  saveHarnessDefaults,
   permissionOptions,
   retiredModel,
 } from "../components/sessionControls";
@@ -129,11 +129,17 @@ export interface SettingsTargets {
 }
 
 type Save = (patch: SettingsSetParams) => Promise<unknown>;
+/** The pane's save, with an optional runner for a multi-step save. */
+type Send = (
+  patch: SettingsSetParams,
+  run?: () => Promise<unknown>,
+) => Promise<unknown>;
 
 export function SettingsView({
   settings,
   harnesses = [],
   harnessCatalogLoaded = true,
+  onRefreshHarnesses,
   error,
   onSave,
   hostTargets,
@@ -150,6 +156,10 @@ export function SettingsView({
       until the host's catalog lands: saving reconciles the map against it,
       and the stand-in has no custom harnesses to keep. */
   harnessCatalogLoaded?: boolean;
+  /** Re-read `harness/list` and show it. A defaults save that the host
+      refuses with `Unknown harness` — a custom harness deleted while this
+      pane was open — refreshes through this and retries once. */
+  onRefreshHarnesses?: () => Promise<readonly HarnessCard[]>;
   error?: string | null;
   onSave: Save;
   /** `host/targets` with every peer. Absent in a preview build. */
@@ -168,12 +178,18 @@ export function SettingsView({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
 
-  async function send(patch: SettingsSetParams) {
+  /** `run` replaces the plain save when a save needs more than one round
+      trip — the harness defaults' refresh-and-retry. The status line is the
+      same either way. */
+  async function send(
+    patch: SettingsSetParams,
+    run: () => Promise<unknown> = () => onSave(patch),
+  ) {
     setSaving(true);
     setSaveError(null);
     setSaved(false);
     try {
-      await onSave(patch);
+      await run();
       setSaved(true);
     } catch (err) {
       // The host's own sentence. It refuses out-of-range values rather than
@@ -249,6 +265,8 @@ export function SettingsView({
                 catalogLoaded={harnessCatalogLoaded}
                 saving={saving}
                 send={send}
+                onSave={onSave}
+                onRefresh={onRefreshHarnesses}
               />
             )}
             {tab === "remote" && (
@@ -566,12 +584,16 @@ function HarnessSettings({
   catalogLoaded,
   saving,
   send,
+  onSave,
+  onRefresh,
 }: {
   settings: HostSettings | null;
   harnesses: readonly HarnessCard[];
   catalogLoaded: boolean;
   saving: boolean;
-  send: Save;
+  send: Send;
+  onSave: Save;
+  onRefresh?: () => Promise<readonly HarnessCard[]>;
 }) {
   const disabledIds = settings?.disabledHarnessIds ?? [];
   return (
@@ -597,14 +619,16 @@ function HarnessSettings({
               })
             }
             onDefault={(patch) =>
-              void send({
-                harnessDefaults: nextHarnessDefaults(
-                  settings?.harnessDefaults,
+              void send({}, () =>
+                saveHarnessDefaults({
+                  current: settings?.harnessDefaults,
                   harnesses,
-                  harness.id,
+                  harnessId: harness.id,
                   patch,
-                ),
-              })
+                  save: onSave,
+                  refresh: onRefresh,
+                }),
+              )
             }
           />
         ))}

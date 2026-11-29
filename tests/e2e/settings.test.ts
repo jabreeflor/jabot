@@ -21,7 +21,10 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { HostClient } from "../../src/host/client";
 import { HostRpcError } from "../../src/host/client";
-import { nextHarnessDefaults } from "../../src/components/sessionControls";
+import {
+  nextHarnessDefaults,
+  saveHarnessDefaults,
+} from "../../src/components/sessionControls";
 import { harnessCard } from "../../src/views/crew";
 import { HostdProcess } from "../support/hostd";
 
@@ -163,6 +166,70 @@ describe("settings over the host protocol", () => {
       ),
     });
     expect(after.harnessDefaults).toEqual({ codex: { effort: "high" } });
+  });
+
+  /**
+   * Codex review on #321, the follow-up: the custom harness is deleted while
+   * Settings is already open, so the catalog the pane reconciles against is
+   * the stale one that still lists it. No pre-fetch: the first save goes out
+   * naming the gone harness, the host refuses it, and the pane's save path
+   * re-reads `harness/list` and retries once against the fresh answer.
+   */
+  it("saves a Codex edit against a stale catalog after the custom harness file is deleted", async () => {
+    const dataDir = mkdtempSync(path.join(tmpdir(), "jabot-hostd-custom-"));
+    const custom = path.join(dataDir, "custom_harnesses");
+    mkdirSync(custom, { recursive: true });
+    const file = path.join(custom, "my-engine.json");
+    writeFileSync(
+      file,
+      JSON.stringify({
+        id: "my-engine",
+        label: "My Engine",
+        command: "my-engine-acp",
+        supportsModels: true,
+      }),
+    );
+    const { client } = await connected(dataDir);
+    const catalog = async () =>
+      (await client.listHarnesses()).harnesses.map(harnessCard);
+
+    // What Settings drew when it opened.
+    const displayed = await catalog();
+    expect(displayed.some((card) => card.id === "my-engine")).toBe(true);
+    const saved = await client.saveSettings({
+      harnessDefaults: nextHarnessDefaults(undefined, displayed, "my-engine", {
+        model: "my-model",
+      }),
+    });
+
+    rmSync(file);
+
+    let refreshed = 0;
+    const attempts: unknown[] = [];
+    const after = await saveHarnessDefaults({
+      current: saved.harnessDefaults,
+      harnesses: displayed,
+      harnessId: "codex",
+      patch: { effort: "high" },
+      save: async (params) => {
+        attempts.push(params.harnessDefaults);
+        return client.saveSettings(params);
+      },
+      refresh: async () => {
+        refreshed += 1;
+        return catalog();
+      },
+    });
+
+    expect(refreshed).toBe(1);
+    expect(attempts).toEqual([
+      { "my-engine": { model: "my-model" }, codex: { effort: "high" } },
+      { codex: { effort: "high" } },
+    ]);
+    expect(after.harnessDefaults).toEqual({ codex: { effort: "high" } });
+    expect((await client.settings()).harnessDefaults).toEqual({
+      codex: { effort: "high" },
+    });
   });
 
   /**
