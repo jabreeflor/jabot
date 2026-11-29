@@ -187,11 +187,11 @@ pub fn fallback_models(id: &str) -> Vec<String> {
         "copilot" => &["claude-sonnet-5-5", "gpt-6.2-sol"],
         "cursor" => &["auto"],
         "gemini" => &[
-            "gemini-4-neon-high",
-            "gemini-4-carbon-high",
-            "gemini-3.8-flash-high",
+            "gemini-3.1-pro-preview",
+            "gemini-3.5-flash",
+            "gemini-3.8-flash",
             "gemini-2.5-pro",
-            "gemini-2.5-flash",
+            "gemini-3.1-flash-lite",
         ],
         "agy" => &[
             "gemini-4-neon-high",

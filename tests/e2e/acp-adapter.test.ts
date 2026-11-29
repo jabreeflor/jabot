@@ -92,6 +92,87 @@ function waitForAdapterLog(
 }
 
 describe("adapter spawn", () => {
+  it.each([
+    ["auto", "agent"],
+    ["yolo", "agent-full-access"],
+  ])(
+    "applies Codex %s using the advertised mode",
+    async (permissionMode, modeId) => {
+      const { client, host } = await connected({ persistent: true });
+      const thread = await client.openThread({
+        title: "Strict Codex",
+        cwd: tmpdir(),
+        harnessId: "codex",
+        permissionMode,
+        runtime: fakeAcpRuntime("strict-codex"),
+      });
+      expect(
+        (await client.prompt({ threadId: thread.threadId, content: "hi" }))
+          .accepted,
+      ).toBe(true);
+      expect(
+        await host.waitForAdapterLog(thread.threadId, "session_set_mode="),
+      ).toContain(`"modeId":"${modeId}"`);
+    },
+  );
+  it("recovers on first attach when the adapter rejects a retired saved model", async () => {
+    const { client } = await connected({ persistent: true });
+    const model = "gemini-4-neon-high";
+    await client.saveSettings({ harnessDefaults: { agy: { model } } });
+    const params = {
+      title: "Retired pin",
+      cwd: tmpdir(),
+      harnessId: "agy",
+      runtime: fakeAcpRuntime("retired-model"),
+    };
+    const first = await client.openThread(params);
+    expect(first.model).toBe(model);
+    expect(
+      (await client.prompt({ threadId: first.threadId, content: "hi" }))
+        .accepted,
+    ).toBe(true);
+    expect(
+      (await client.threadState({ threadId: first.threadId })).model,
+    ).toBeUndefined();
+    expect(
+      JSON.stringify(
+        (await client.threadTranscript({ threadId: first.threadId })).events,
+      ),
+    ).toContain("model_retired");
+    expect(
+      (await client.listHarnesses()).harnesses.find((h) => h.id === "agy")
+        ?.models,
+    ).toEqual(["replacement", "opus"]);
+    const next = await client.openThread(params);
+    expect(next.model).toBeUndefined();
+    expect(
+      (await client.prompt({ threadId: next.threadId, content: "hi" }))
+        .accepted,
+    ).toBe(true);
+  });
+  it("distinguishes an explicit harness default from an omitted model on the wire", async () => {
+    const { client, host } = await connected({ persistent: true });
+    await client.saveSettings({
+      harnessDefaults: { claude: { model: "sonnet" } },
+    });
+    const params = {
+      title: "Harness default",
+      cwd: tmpdir(),
+      harnessId: "claude",
+      runtime: fakeAcpRuntime(),
+    };
+    expect((await client.openThread(params)).model).toBe("sonnet");
+    const thread = await client.openThread({ ...params, model: "" });
+    expect(thread.model).toBeUndefined();
+    await client.prompt({ threadId: thread.threadId, content: "hi" });
+    const log = await host.waitForAdapterLog(
+      thread.threadId,
+      "session_prompt=",
+    );
+    expect(log).not.toContain('"model":');
+    expect(log).not.toContain("session_set_model=");
+  });
+
   it("applies saved Codex controls on the wire and allows thread overrides", async () => {
     const { client, host } = await connected({ persistent: true });
     await client.saveSettings({

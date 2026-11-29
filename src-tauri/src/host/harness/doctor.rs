@@ -406,7 +406,38 @@ fn diagnose_with(
     } else {
         format!("Ready — {}", path.display())
     };
-    let models = if descriptor.supports_models {
+    let models = if descriptor.id == "agy" {
+        let inventory = probe.run_capture("agy", &["models".into()]);
+        if !matches!(inventory.run, ProbeRun::Exit(0)) {
+            let auth = matches!(inventory.run, ProbeRun::Exit(_))
+                && inventory
+                    .text
+                    .to_ascii_lowercase()
+                    .contains("please sign in");
+            let (status, detail, remedy) = if auth {
+                (
+                    HarnessStatus::LoggedOut,
+                    "Antigravity CLI needs authentication.",
+                    "Run `agy` in a terminal and sign in.",
+                )
+            } else {
+                (
+                    HarnessStatus::Unknown,
+                    "Antigravity CLI could not list models.",
+                    "Run `agy models` in a terminal and retry.",
+                )
+            };
+            return finish(
+                status,
+                detail.into(),
+                Some(remedy.into()),
+                Some(launch.clone()),
+                Some(path),
+                Vec::new(),
+            );
+        }
+        parse_models(&inventory.stdout)
+    } else if descriptor.supports_models {
         list_models_best_effort(probe, descriptor)
     } else {
         Vec::new()
@@ -687,9 +718,6 @@ pub(super) fn codex_models(probe: &dyn ProbeHost) -> Option<Vec<String>> {
 }
 
 fn list_models_best_effort(probe: &dyn ProbeHost, descriptor: &HarnessDescriptor) -> Vec<String> {
-    if descriptor.id == "codex" {
-        return codex_models(probe).unwrap_or_default();
-    }
     if descriptor.id == "pi" {
         return probe
             .output("pi", &["--list-models".into()])
@@ -704,10 +732,7 @@ fn list_models_best_effort(probe: &dyn ProbeHost, descriptor: &HarnessDescriptor
             })
             .collect();
     }
-    if !matches!(
-        descriptor.id.as_str(),
-        "claude" | "agy" | "opencode" | "cursor"
-    ) {
+    if !matches!(descriptor.id.as_str(), "claude" | "opencode" | "cursor") {
         return Vec::new();
     }
     for cli in &descriptor.cli {
@@ -1239,14 +1264,27 @@ gemini-4-neon-high	Gemini 4 Neon (High)",
         assert!(report.ready());
         assert_eq!(report.launch.unwrap().args, ["acp", "--stdio"]);
         assert_eq!(report.models, ["gemini-4-neon-high"]);
-        let old = machine.answering("agy acp --help", ProbeRun::Exit(1));
+        let clean = FakeMachine::with(&["agy"])
+            .answering("agy models", ProbeRun::Exit(1))
+            .printing(
+                "agy models",
+                "Error: Please sign in to view available models.",
+            );
+        let logged_out = diagnose(&agy, &clean);
+        assert_eq!(logged_out.status, HarnessStatus::LoggedOut);
+        assert!(logged_out.remedy.unwrap().contains("Run `agy`"));
+        assert_eq!(
+            diagnose(&agy, &machine.answering("agy models", ProbeRun::TimedOut)).status,
+            HarnessStatus::Unknown
+        );
+        let old = FakeMachine::with(&["agy"]).answering("agy acp --help", ProbeRun::Exit(1));
         assert_eq!(diagnose(&agy, &old).status, HarnessStatus::AdapterOutdated);
     }
 
     #[test]
     fn codex_uses_visible_cache_entries() {
         let machine=FakeMachine::with(&["codex","codex-acp"]).with_file(".codex/models_cache.json",r#"{"models":[{"slug":"sol","visibility":"list"},{"slug":"hidden","visibility":"hide"}]}"#);
-        assert_eq!(diagnose(&descriptor("codex"), &machine).models, ["sol"]);
+        assert_eq!(codex_models(&machine).unwrap(), ["sol"]);
     }
 
     #[test]

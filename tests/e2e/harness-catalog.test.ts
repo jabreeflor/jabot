@@ -29,6 +29,7 @@ interface CustomHarness {
   label: string;
   command: string;
   args?: string[];
+  supportsModels?: boolean;
   env?: Record<string, string>;
   installHint?: string;
   installInstructionsUrl?: string;
@@ -88,6 +89,41 @@ afterEach(async () => {
 });
 
 describe("harness/list", () => {
+  it.each([false, true])(
+    "replaces a persisted ACP inventory during a refresh (deep=%s)",
+    async (deep) => {
+      const id = "refreshable";
+      const descriptor = {
+        id,
+        label: "Refreshable",
+        command: fakeAcpAgentPath(),
+        supportsModels: true,
+      };
+      const dataDir = dataDirWith([descriptor]);
+      const { client } = await connected({
+        dataDir,
+        env: { JABOT_HERMETIC_PATH: "1", PATH: "" },
+      });
+      const initial = await client.harnessDoctor({ harnessId: id });
+      expect(report(initial.reports, id).models).toEqual(["sonnet", "opus"]);
+      writeFileSync(
+        path.join(dataDir, "custom_harnesses", id + ".json"),
+        JSON.stringify({ ...descriptor, args: ["retired-model"] }),
+      );
+      const refreshed = await client.harnessDoctor(
+        deep ? { deep: true } : { harnessId: id },
+      );
+      expect(report(refreshed.reports, id).models).toEqual([
+        "replacement",
+        "opus",
+      ]);
+      expect(
+        (await client.listHarnesses()).harnesses.find((card) => card.id === id)
+          ?.models,
+      ).toEqual(["replacement", "opus"]);
+    },
+  );
+
   it("advertises the method and returns all three tiers", async () => {
     const dataDir = dataDirWith([
       {
@@ -114,6 +150,8 @@ describe("harness/list", () => {
       effortLevels: ["low", "medium", "high", "xhigh"],
       permissionModes: expect.arrayContaining(["auto", "yolo"]),
     });
+    expect(byId.get("gemini")?.models).toContain("gemini-3.5-flash");
+    expect(byId.get("gemini")?.models).not.toContain("gemini-4-neon-high");
     expect(byId.get("codex")?.models).toContain("gpt-6.2-sol");
     expect(byId.get("claude")).toMatchObject({
       tier: "shipped",

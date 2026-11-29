@@ -103,7 +103,8 @@ export function NewChatView({
         harnessId,
         folderId: folder || null,
         task,
-        ...(selectedHarness?.supportsModels && selectedModel
+        ...(selectedHarness?.supportsModels &&
+        (selectedModel || pickedByHarness[harnessId] === "")
           ? { model: selectedModel }
           : {}),
       });

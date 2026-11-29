@@ -117,6 +117,25 @@ describe("NewChatView", () => {
     ).toBeInTheDocument();
   });
 
+  it("sends an explicit clear after choosing Harness default over a saved pin", async () => {
+    const props = renderView({
+      harnesses: HARNESSES.map((h) =>
+        h.id === "claude" ? { ...h, lastModel: "sonnet" } : h,
+      ),
+    });
+    await userEvent.click(
+      screen.getByRole("button", { name: "Model: sonnet" }),
+    );
+    await userEvent.click(
+      screen.getByRole("option", { name: "Harness default" }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Start session" }),
+    );
+    expect(props.onStart).toHaveBeenCalledWith(
+      expect.objectContaining({ model: "" }),
+    );
+  });
   it("sends the Claude model the chip picked", async () => {
     const props = renderView();
     await userEvent.click(screen.getByRole("button", { name: /Model:/ }));

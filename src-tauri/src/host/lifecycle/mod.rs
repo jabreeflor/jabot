@@ -1441,7 +1441,12 @@ impl HostSession {
                 .unwrap_or_else(|| super::harness::catalog::fallback_models(id));
             models.is_empty() || models.contains(model)
         });
-        spec.model = params.model.clone().or(spec.model).or(saved_model);
+        spec.model = params
+            .model
+            .clone()
+            .or(spec.model)
+            .or(saved_model)
+            .filter(|model| !model.is_empty());
         spec.effort = params.effort.clone().or(spec.effort).or(defaults.effort);
         spec.permission_mode = params
             .permission_mode

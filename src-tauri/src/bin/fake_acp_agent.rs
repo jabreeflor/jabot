@@ -231,24 +231,47 @@ fn main() {
                 sessions_minted += 1;
                 let minted = format!("sess-fake-{sessions_minted}");
                 session_id = Some(minted.clone());
+                let default_model = if mode == "retired-model" {
+                    "replacement"
+                } else {
+                    "sonnet"
+                };
                 let current = msg["params"]
                     .get("model")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("sonnet");
+                    .filter(|_| mode != "retired-model")
+                    .unwrap_or(default_model);
                 reply(
                     &mut stdout,
                     id,
                     serde_json::json!({
                         "sessionId": minted,
+                        "modes": {"availableModes":[{"id":"agent"},{"id":"agent-full-access"}]},
                         "models": {
                             "availableModels": [
-                                { "modelId": "sonnet", "name": "Sonnet" },
+                                { "modelId": default_model, "name": default_model },
                                 { "modelId": "opus", "name": "Opus" }
                             ],
                             "currentModelId": current
                         }
                     }),
                 );
+            }
+            "session/set_mode"
+                if mode == "strict-codex"
+                    && !matches!(
+                        msg["params"]["modeId"].as_str(),
+                        Some("agent" | "agent-full-access")
+                    ) =>
+            {
+                error(&mut stdout, id, -32602, "Mode was not advertised");
+            }
+            "session/set_model" | "session/set_config" | "session/set_config_option"
+                if mode == "retired-model"
+                    && (msg["params"]["modelId"] == "gemini-4-neon-high"
+                        || msg["params"]["value"] == "gemini-4-neon-high") =>
+            {
+                error(&mut stdout, id, -32602, "Model retired");
             }
             "session/set_mode" => {
                 eprintln!("session_set_mode={}", msg["params"]);

@@ -380,28 +380,25 @@ impl HostSession {
         probe_selected: bool,
     ) {
         for (descriptor, report) in descriptors.iter().zip(reports.iter_mut()) {
-            if !report.models.is_empty() {
-                self.persist_advertised_models(&descriptor.id, &report.models);
-            }
-            if report.models.is_empty() {
-                if let Some(cached) = self.cached_advertised_models(&descriptor.id) {
-                    report.models = cached;
-                }
-            }
+            let cached = self.cached_advertised_models(&descriptor.id);
+            // A vendor listing from this scan is fresh. If the CLI has no listing,
+            // an explicit refresh asks the ACP session even when SQLite has a copy.
             if report.models.is_empty()
                 && report.ready
                 && descriptor.supports_models
                 && (probe_selected
-                    || catalog::fallback_models(&descriptor.id).is_empty()
-                    || descriptor.id == "claude")
+                    || (cached.is_none()
+                        && (catalog::fallback_models(&descriptor.id).is_empty()
+                            || descriptor.id == "claude")))
             {
-                if let Some(probed) = self.probe_advertised_models(descriptor, report) {
-                    self.persist_advertised_models(&descriptor.id, &probed);
-                    report.models = probed;
+                if let Some(models) = self.probe_advertised_models(descriptor, report) {
+                    report.models = models;
                 }
             }
             if report.models.is_empty() {
-                report.models = catalog::fallback_models(&descriptor.id);
+                report.models = cached.unwrap_or_else(|| catalog::fallback_models(&descriptor.id));
+            } else {
+                self.persist_advertised_models(&descriptor.id, &report.models);
             }
             let saved = self
                 .harness_default(&descriptor.id)
@@ -443,17 +440,20 @@ impl HostSession {
     }
 
     pub(crate) fn cached_advertised_models(&self, harness_id: &str) -> Option<Vec<String>> {
-        if harness_id == "codex" {
-            if let Some(models) = doctor::codex_models(&SystemProbe) {
-                return Some(models);
-            }
-        }
-        let store = self.store.as_ref()?;
-        let raw = store
-            .get_setting(&super::store::advertised_models_key(harness_id))
-            .ok()
-            .flatten()?;
-        serde_json::from_str(&raw).ok()
+        self.store
+            .as_ref()
+            .and_then(|store| {
+                store
+                    .get_setting(&super::store::advertised_models_key(harness_id))
+                    .ok()
+                    .flatten()
+            })
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .or_else(|| {
+                (harness_id == "codex")
+                    .then(|| doctor::codex_models(&SystemProbe))
+                    .flatten()
+            })
     }
 
     fn probe_advertised_models(
@@ -606,7 +606,7 @@ fn probe_session_models(
         serde_json::json!([]),
         None,
     ) {
-        Ok(_) => connection.take_advertised_models(),
+        Ok((_, result)) => doctor::advertised_models(&result).unwrap_or_default(),
         Err(_) => Vec::new(),
     };
     connection.kill();

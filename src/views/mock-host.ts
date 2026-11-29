@@ -123,11 +123,11 @@ export const HARNESSES: readonly HarnessCard[] = [
     accent: "var(--h-gemini)",
     supportsModels: true,
     models: [
-      "gemini-4-neon-high",
-      "gemini-4-carbon-high",
-      "gemini-3.8-flash-high",
+      "gemini-3.1-pro-preview",
+      "gemini-3.5-flash",
+      "gemini-3.8-flash",
       "gemini-2.5-pro",
-      "gemini-2.5-flash",
+      "gemini-3.1-flash-lite",
     ],
   },
   {

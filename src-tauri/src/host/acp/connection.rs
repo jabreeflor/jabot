@@ -25,7 +25,6 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::super::harness::doctor::advertised_models;
 use super::super::procgroup::GroupedChild;
 use super::super::protocol::error::RpcError;
 use super::super::protocol::frame::encode_frame;
@@ -110,10 +109,42 @@ pub(crate) struct AcpConnection {
     initialized: bool,
     killed: bool,
     capabilities: AgentCapabilities,
-    /// Model ids the last `session/new` advertised, when it did.
-    advertised_models: Vec<String>,
 }
 
+fn codex_mode(mode: &str, info: &Value) -> Result<&'static str, RpcError> {
+    let candidates = if mode == "auto" {
+        ["agent", "auto"]
+    } else {
+        ["agent-full-access", "full-access"]
+    };
+    let modes = info
+        .pointer("/modes/availableModes")
+        .and_then(Value::as_array);
+    let config = info["configOptions"]
+        .as_array()
+        .and_then(|opts| opts.iter().find(|opt| opt["id"] == "mode"))
+        .and_then(|opt| opt["options"].as_array());
+    fn contains(options: &[Value], id: &str) -> bool {
+        options.iter().any(|opt| {
+            opt["value"] == id
+                || opt["options"]
+                    .as_array()
+                    .is_some_and(|group| contains(group, id))
+        })
+    }
+    if modes.is_none() && config.is_none() {
+        return Ok(candidates[0]);
+    }
+    candidates
+        .into_iter()
+        .find(|id| {
+            modes.is_some_and(|opts| opts.iter().any(|opt| opt["id"] == *id))
+                || config.is_some_and(|opts| contains(opts, id))
+        })
+        .ok_or_else(|| {
+            RpcError::InvalidParams(format!("Codex did not advertise a mode for {mode}"))
+        })
+}
 impl std::fmt::Debug for AcpConnection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AcpConnection")
@@ -177,7 +208,6 @@ impl AcpConnection {
             initialized: false,
             killed: false,
             capabilities: AgentCapabilities::default(),
-            advertised_models: Vec::new(),
         })
     }
 
@@ -264,7 +294,7 @@ impl AcpConnection {
         cwd: &str,
         mcp_servers: Value,
         model: Option<&str>,
-    ) -> Result<String, RpcError> {
+    ) -> Result<(String, Value), RpcError> {
         self.initialize()?;
         let mut params = json!({
             "cwd": cwd,
@@ -283,23 +313,7 @@ impl AcpConnection {
             .ok_or_else(|| RpcError::Internal("session/new did not return sessionId".into()))?
             .to_string();
         self.adopt(thread_id, &session_id);
-        if let Some(models) = advertised_models(&result) {
-            self.advertised_models = models;
-        }
-        if let Some(model) = model {
-            // Claude: `session/set_model`. OpenCode: `session/set_config`.
-            // Older builds answer method-not-found and keep the spawn pin.
-            let applied = self.apply_model(&session_id, model);
-            if !self.advertised_models.is_empty()
-                && result
-                    .pointer("/models/currentModelId")
-                    .and_then(Value::as_str)
-                    != Some(model)
-            {
-                applied?;
-            }
-        }
-        Ok(session_id)
+        Ok((session_id, result))
     }
 
     /// Best-effort live model switch. Tries the documented ACP verbs in order.
@@ -341,6 +355,7 @@ impl AcpConnection {
         &mut self,
         session: &str,
         runtime: &super::HarnessRuntime,
+        session_info: &Value,
     ) -> Result<(), RpcError> {
         if let Some(effort) = runtime.effort.as_deref() {
             let key = match runtime.id.as_str() {
@@ -355,8 +370,7 @@ impl AcpConnection {
             ("agy", Some("auto" | "default")) | ("claude", Some(_)) => {
                 runtime.permission_mode.as_deref()
             }
-            ("codex", Some("yolo")) => Some("full-access"),
-            ("codex", Some("auto")) => Some("auto"),
+            ("codex", Some(mode @ ("yolo" | "auto"))) => Some(codex_mode(mode, session_info)?),
             _ => None,
         };
         if let Some(mode) = mode {
@@ -376,10 +390,6 @@ impl AcpConnection {
         )
         .map(|_| ())
     }
-    pub fn take_advertised_models(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.advertised_models)
-    }
-
     /// ACP `session/resume`: hand the agent back a session it already has.
     ///
     /// Restores context **without** replaying history, which is what makes it
@@ -394,9 +404,9 @@ impl AcpConnection {
         session_id: &str,
         cwd: &str,
         mcp_servers: Value,
-    ) -> Result<(), RpcError> {
+    ) -> Result<Value, RpcError> {
         self.initialize()?;
-        self.request(
+        let info = self.request(
             "session/resume",
             json!({
                 "sessionId": session_id,
@@ -406,7 +416,7 @@ impl AcpConnection {
             SESSION_RESUME_TIMEOUT,
         )?;
         self.adopt(thread_id, session_id);
-        Ok(())
+        Ok(info)
     }
 
     /// ACP `session/load`: the agent replays the whole conversation at us.
@@ -421,9 +431,9 @@ impl AcpConnection {
         session_id: &str,
         cwd: &str,
         mcp_servers: Value,
-    ) -> Result<(), RpcError> {
+    ) -> Result<Value, RpcError> {
         self.initialize()?;
-        self.request(
+        let info = self.request(
             "session/load",
             json!({
                 "sessionId": session_id,
@@ -433,7 +443,7 @@ impl AcpConnection {
             SESSION_RESUME_TIMEOUT,
         )?;
         self.adopt(thread_id, session_id);
-        Ok(())
+        Ok(info)
     }
 
     // ---- tenancy ---------------------------------------------------------
@@ -893,6 +903,18 @@ fn dispatch_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_uses_legacy_mode_ids_only_when_offered() {
+        let options = json!({"configOptions":[{"id":"mode","options":[{"group":"sandbox","options":[{"value":"auto"},{"value":"full-access"}]}]}]});
+        assert_eq!(codex_mode("auto", &options).unwrap(), "auto");
+        assert_eq!(codex_mode("yolo", &options).unwrap(), "full-access");
+        assert!(codex_mode(
+            "yolo",
+            &json!({"modes":{"availableModes":[{"id":"agent"}]}})
+        )
+        .is_err());
+    }
 
     #[test]
     fn spec_shaped_session_update_is_hoisted() {

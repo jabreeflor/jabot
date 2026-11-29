@@ -452,6 +452,7 @@ export interface ThreadOpenParams {
       `origin/<default branch>`, never the user's possibly-dirty `HEAD`. */
   baseRef?: string;
   /** Host-selected `provider/model` for harnesses that expose one. */
+  /** Omitted inherits the saved pin. An empty string explicitly selects Harness default. */
   model?: string;
 }
 
