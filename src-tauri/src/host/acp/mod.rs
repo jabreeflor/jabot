@@ -15,7 +15,7 @@
 mod connection;
 /// Cursor's blocking extension requests, typed at the wire (#298).
 pub(crate) mod extensions;
-mod no_reply;
+pub(super) mod no_reply;
 mod prompt;
 mod runtime;
 mod spawn;
@@ -492,17 +492,30 @@ impl HostSession {
             }
             ProbeResult::Installed(_) => {}
         }
-        let log_path = self.adapter_log_path(&params.thread_id);
         let cwd = self.resolve_cwd(params)?;
-        let cwd_path = PathBuf::from(&cwd);
+        self.connect_runtime(&params.thread_id, &cwd, &runtime)
+    }
+
+    pub(super) fn connect_runtime(
+        &mut self,
+        thread_id: &str,
+        cwd: &str,
+        runtime: &HarnessRuntime,
+    ) -> Result<(), RpcError> {
+        let key = self.connection_key(thread_id);
+        if self.connections.contains_key(&key) {
+            self.thread_keys.insert(thread_id.to_string(), key);
+            return Ok(());
+        }
+        let log_path = self.adapter_log_path(thread_id);
         let conn = AcpConnection::spawn(
-            &runtime,
-            Some(cwd_path.as_path()),
+            runtime,
+            Some(Path::new(cwd)),
             &log_path,
             std::sync::Arc::clone(&self.wake),
         )?;
         self.connections.insert(key.clone(), conn);
-        self.thread_keys.insert(params.thread_id.clone(), key);
+        self.thread_keys.insert(thread_id.to_string(), key);
         Ok(())
     }
 

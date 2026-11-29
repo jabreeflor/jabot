@@ -920,7 +920,7 @@ describe("LiveThreadView", () => {
         thread={THREAD}
         harnesses={HARNESSES.map((harness) => ({
           ...harness,
-          models: [],
+          models: undefined,
         }))}
         host={HOST}
       />,

@@ -124,6 +124,56 @@ describe("harness/list", () => {
     },
   );
 
+  it.each([false, true])(
+    "remembers an explicit empty inventory across refreshes (deep=%s)",
+    async (deep) => {
+      const id = "changing-models";
+      const descriptor = {
+        id,
+        label: "Changing models",
+        command: fakeAcpAgentPath(),
+        supportsModels: true,
+        args: ["old-model"],
+      };
+      const dataDir = dataDirWith([descriptor]);
+      const options = { dataDir, env: { JABOT_HERMETIC_PATH: "1", PATH: "" } };
+      const { client, host } = await connected(options);
+      const refresh = async (mode: string) => {
+        writeFileSync(
+          path.join(dataDir, "custom_harnesses", id + ".json"),
+          JSON.stringify({ ...descriptor, args: [mode] }),
+        );
+        const scan = await client.harnessDoctor(
+          deep ? { deep: true } : { harnessId: id },
+        );
+        return report(scan.reports, id).models;
+      };
+      expect(await refresh("old-model")).toEqual(["old-model"]);
+      const defaults = { harnessDefaults: { [id]: { model: "old-model" } } };
+      await client.saveSettings(defaults);
+      expect(await refresh("unlisted-models")).toEqual(["old-model"]);
+      expect(await refresh("empty-models")).toEqual([]);
+      expect(await refresh("unlisted-models")).toEqual([]);
+      await host.stop();
+      const restarted = (await connected(options)).client;
+      expect(
+        (await restarted.listHarnesses()).harnesses.find((h) => h.id === id)
+          ?.models,
+      ).toEqual([]);
+      await expect(restarted.saveSettings(defaults)).rejects.toThrow(
+        /Unavailable model/,
+      );
+      expect(
+        (
+          await restarted.openThread({
+            cwd: tmpdir(),
+            title: "After refresh",
+            harnessId: id,
+          })
+        ).model,
+      ).toBeUndefined();
+    },
+  );
   it("advertises the method and returns all three tiers", async () => {
     const dataDir = dataDirWith([
       {

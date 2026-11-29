@@ -56,6 +56,23 @@ impl HostSession {
             .remove(id)
             .unwrap_or_default())
     }
+    pub(crate) fn forget_rejected_default(&self, id: &str, pin: &str) -> Result<(), RpcError> {
+        let mut prefs = self.preferences()?;
+        if let Some(default) = prefs.harness_defaults.get_mut(id) {
+            if default.model.as_deref() == Some(pin) {
+                default.model = None;
+                let raw =
+                    serde_json::to_string(&prefs).map_err(|e| RpcError::Internal(e.to_string()))?;
+                self.store_or_err()?
+                    .set_setting("harness_preferences", &raw)
+                    .map_err(|e| RpcError::Internal(e.to_string()))?;
+            }
+        }
+        if self.last_model_for(id).as_deref() == Some(pin) {
+            self.persist_last_model(id, None);
+        }
+        Ok(())
+    }
     /// Every preference, as it is actually in force.
     ///
     /// The idle timeout is read from the live `LifecycleState` rather than
@@ -115,10 +132,10 @@ impl HostSession {
                     if let Some(model) = &values.model {
                         let models = self
                             .cached_advertised_models(id)
-                            .unwrap_or_else(|| super::harness::catalog::fallback_models(id));
+                            .or_else(|| super::harness::catalog::fallback_models(id));
                         if !descriptor.supports_models
                             || model.trim().is_empty()
-                            || (!models.is_empty() && !models.contains(model))
+                            || models.is_some_and(|ids| !ids.contains(model))
                         {
                             return Err(RpcError::InvalidParams(format!(
                                 "Unavailable model for {id}: {model}"

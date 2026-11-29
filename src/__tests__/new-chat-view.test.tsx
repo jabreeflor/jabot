@@ -200,6 +200,25 @@ describe("NewChatView", () => {
     ).toBeInTheDocument();
   });
 
+  it("offers only the harness default when the adapter advertises zero models", async () => {
+    renderView({
+      harnesses: HARNESSES.map((h) =>
+        h.id === "claude" ? { ...h, models: [], lastModel: "old-model" } : h,
+      ),
+    });
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: "Model: Harness default (old-model unavailable)",
+      }),
+    );
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(
+      screen.getByRole("option", {
+        name: "Harness default (old-model unavailable)",
+      }),
+    ).toBeInTheDocument();
+  });
+
   it("seeds the chip from last-used when that id is still advertised", () => {
     renderView({
       harnesses: HARNESSES.map((harness) =>

@@ -787,6 +787,11 @@ fn read_loop(
             }
         }
     }
+    // EOF makes every outstanding response unreachable. Wake handshakes now
+    // so a CLI that rejected its launch arguments need not time out first.
+    if let Ok(mut requests) = pending.lock() {
+        requests.clear();
+    }
 }
 
 /// Hoist the spec's `session/update` shape onto the one the host reads.

@@ -316,7 +316,7 @@ impl HostSession {
                 .map(|d| {
                     let mut card = d.card();
                     if let Some(models) = self.cached_advertised_models(&d.id) {
-                        card.models = models;
+                        card.models = Some(models);
                     }
                     card
                 })
@@ -383,22 +383,20 @@ impl HostSession {
             let cached = self.cached_advertised_models(&descriptor.id);
             // A vendor listing from this scan is fresh. If the CLI has no listing,
             // an explicit refresh asks the ACP session even when SQLite has a copy.
-            if report.models.is_empty()
+            if report.models.is_none()
                 && report.ready
                 && descriptor.supports_models
                 && (probe_selected
                     || (cached.is_none()
-                        && (catalog::fallback_models(&descriptor.id).is_empty()
+                        && (catalog::fallback_models(&descriptor.id).is_none()
                             || descriptor.id == "claude")))
             {
-                if let Some(models) = self.probe_advertised_models(descriptor, report) {
-                    report.models = models;
-                }
+                report.models = self.probe_advertised_models(descriptor, report);
             }
-            if report.models.is_empty() {
-                report.models = cached.unwrap_or_else(|| catalog::fallback_models(&descriptor.id));
+            if let Some(models) = &report.models {
+                self.persist_advertised_models(&descriptor.id, models);
             } else {
-                self.persist_advertised_models(&descriptor.id, &report.models);
+                report.models = cached.or_else(|| catalog::fallback_models(&descriptor.id));
             }
             let saved = self
                 .harness_default(&descriptor.id)
@@ -428,9 +426,6 @@ impl HostSession {
     }
 
     pub(crate) fn persist_advertised_models(&self, harness_id: &str, models: &[String]) {
-        if models.is_empty() {
-            return;
-        }
         let Some(store) = self.store.as_ref() else {
             return;
         };
@@ -606,11 +601,11 @@ fn probe_session_models(
         serde_json::json!([]),
         None,
     ) {
-        Ok((_, result)) => doctor::advertised_models(&result).unwrap_or_default(),
-        Err(_) => Vec::new(),
+        Ok((_, result)) => doctor::advertised_models(&result),
+        Err(_) => None,
     };
     connection.kill();
-    (!models.is_empty()).then_some(models)
+    models
 }
 
 fn report(descriptor: &HarnessDescriptor, diagnosis: Diagnosis) -> HarnessReport {

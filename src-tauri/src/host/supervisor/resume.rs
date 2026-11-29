@@ -23,6 +23,7 @@
 
 use std::path::Path;
 
+use super::super::acp::no_reply::{read_log_excerpt, rejects_model};
 use super::super::acp::{HarnessRuntime, Inbound};
 use super::super::harness::doctor::advertised_models;
 use super::super::lifecycle::receipt::drift;
@@ -236,27 +237,66 @@ impl HostSession {
         let conn = self
             .conn_mut(thread_id)
             .ok_or_else(|| RpcError::Internal(format!("no adapter for thread {thread_id}")))?;
-        let (session_id, info) =
-            conn.new_session(thread_id, cwd, mcp_servers, runtime.model.as_deref())?;
-        let models = advertised_models(&info).unwrap_or_default();
-        self.persist_advertised_models(&runtime.id, &models);
-        if let Some(pin) = runtime.model.as_deref() {
+        let mut pin = runtime.model.as_deref();
+        let created = conn.new_session(thread_id, cwd, mcp_servers.clone(), pin);
+        let (session_id, info) = match created {
+            Ok(created) => created,
+            Err(err) => {
+                let Some(rejected) = pin else { return Err(err) };
+                let message = err.to_string();
+                let launch = matches!(runtime.id.as_str(), "gemini" | "copilot" | "cursor");
+                let stderr = launch.then(|| read_log_excerpt(&conn.log_path)).flatten();
+                let rejected_model = rejects_model(&message, rejected)
+                    || stderr
+                        .as_deref()
+                        .is_some_and(|text| rejects_model(text, rejected));
+                // Some CLIs exit silently during argument parsing. In that case
+                // require the unpinned handshake's inventory to confirm retirement.
+                let silent_exit = launch && stderr.is_none() && !conn.is_alive();
+                if !rejected_model && !silent_exit {
+                    return Err(err);
+                }
+                self.drop_adapter(thread_id);
+                let mut unpinned = runtime.clone();
+                unpinned.model = None;
+                self.connect_runtime(thread_id, cwd, &unpinned)?;
+                let created = self.conn_mut(thread_id).expect("connected").new_session(
+                    thread_id,
+                    cwd,
+                    mcp_servers,
+                    None,
+                )?;
+                if !rejected_model
+                    && !advertised_models(&created.1)
+                        .is_some_and(|ids| !ids.iter().any(|id| id == rejected))
+                {
+                    return Err(err);
+                }
+                self.clear_retired_model(thread_id, &runtime.id, rejected)?;
+                pin = None;
+                created
+            }
+        };
+        let models = advertised_models(&info);
+        if let Some(models) = &models {
+            self.persist_advertised_models(&runtime.id, models);
+        }
+        if let Some(pin) = pin {
             let applied = self
                 .conn_mut(thread_id)
                 .expect("attached")
                 .apply_model(&session_id, pin);
             if let Err(err) = applied {
                 // Older adapters can accept the spawn pin without a live setter.
-                if !models.is_empty()
-                    && info
-                        .pointer("/models/currentModelId")
+                if let Some(models) = models.as_ref().filter(|_| {
+                    info.pointer("/models/currentModelId")
                         .and_then(Value::as_str)
                         != Some(pin)
-                {
+                }) {
                     if models.iter().any(|model| model == pin) {
                         return Err(err);
                     }
-                    self.clear_retired_model(thread_id, pin)?;
+                    self.clear_retired_model(thread_id, &runtime.id, pin)?;
                 }
             }
         }
@@ -266,7 +306,12 @@ impl HostSession {
         Ok(session_id)
     }
 
-    fn clear_retired_model(&mut self, thread_id: &str, pin: &str) -> Result<(), RpcError> {
+    fn clear_retired_model(
+        &mut self,
+        thread_id: &str,
+        harness_id: &str,
+        pin: &str,
+    ) -> Result<(), RpcError> {
         if let Some(store) = &self.store {
             if let Some(thread) = store
                 .get_thread(thread_id)
@@ -281,6 +326,7 @@ impl HostSession {
                     .set_thread_runtime(thread_id, &spec.to_string())
                     .map_err(|err| RpcError::Internal(err.to_string()))?;
             }
+            self.forget_rejected_default(harness_id, pin)?;
         }
         let event =
             json!({"sessionUpdate":"state_update","jabot":{"event":"model_retired","model":pin}});

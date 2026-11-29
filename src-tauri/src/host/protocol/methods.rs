@@ -1729,7 +1729,8 @@ pub enum HarnessStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessCardView {
-    pub models: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Vec<String>>,
     pub effort_levels: Vec<String>,
     pub permission_modes: Vec<String>,
     pub id: String,
@@ -1829,8 +1830,8 @@ pub struct HarnessReport {
     pub install_url: Option<String>,
     pub elapsed_ms: u64,
     /// `provider/model` lines the Doctor's models probe printed.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub models: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Vec<String>>,
     /// Last model this machine picked for this harness, when one was stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_model: Option<String>,

@@ -83,6 +83,13 @@ use std::process::{Command, Stdio};
 
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_else(|| "echo".into());
+    if mode == "silent-launch" && std::env::args().any(|arg| arg == "--model") {
+        std::process::exit(2);
+    }
+    if mode == "reject-launch-model" && std::env::args().any(|arg| arg == "--model") {
+        eprintln!("Unsupported model passed to --model");
+        std::process::exit(2);
+    }
     if mode == "grandchild" {
         spawn_linger_grandchild(std::env::args().nth(2));
     }
@@ -228,6 +235,10 @@ fn main() {
                     );
                     continue;
                 }
+                if mode == "reject-session-model" && msg["params"].get("model").is_some() {
+                    error(&mut stdout, id, -32602, "Selected model is retired");
+                    continue;
+                }
                 sessions_minted += 1;
                 let minted = format!("sess-fake-{sessions_minted}");
                 session_id = Some(minted.clone());
@@ -241,21 +252,29 @@ fn main() {
                     .and_then(|v| v.as_str())
                     .filter(|_| mode != "retired-model")
                     .unwrap_or(default_model);
-                reply(
-                    &mut stdout,
-                    id,
-                    serde_json::json!({
-                        "sessionId": minted,
-                        "modes": {"availableModes":[{"id":"agent"},{"id":"agent-full-access"}]},
-                        "models": {
-                            "availableModels": [
-                                { "modelId": default_model, "name": default_model },
-                                { "modelId": "opus", "name": "Opus" }
-                            ],
-                            "currentModelId": current
-                        }
-                    }),
-                );
+                let mut info = serde_json::json!({
+                    "sessionId": minted,
+                    "modes": {"availableModes":[{"id":"agent"},{"id":"agent-full-access"}]},
+                    "models": {
+                        "availableModels": [
+                            { "modelId": default_model, "name": default_model },
+                            { "modelId": "opus", "name": "Opus" }
+                        ],
+                        "currentModelId": current
+                    }
+                });
+                match mode.as_str() {
+                    "empty-models" => info["models"] = serde_json::json!({"availableModels":[]}),
+                    "old-model" => {
+                        info["models"] =
+                            serde_json::json!({"availableModels":[{"modelId":"old-model"}]})
+                    }
+                    "unlisted-models" => {
+                        info.as_object_mut().unwrap().remove("models");
+                    }
+                    _ => {}
+                }
+                reply(&mut stdout, id, info);
             }
             "session/set_mode"
                 if mode == "strict-codex"

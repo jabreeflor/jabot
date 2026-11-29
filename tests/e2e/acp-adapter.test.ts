@@ -150,6 +150,73 @@ describe("adapter spawn", () => {
         .accepted,
     ).toBe(true);
   });
+  it.each([
+    ["agy", "gemini-4-neon-high", "reject-session-model"],
+    ["gemini", "gemini-3.5-flash", "reject-launch-model"],
+    ["gemini", "gemini-3.5-flash", "silent-launch"],
+  ])(
+    "recovers before the first prompt with %s when %s is rejected by %s",
+    async (harnessId, model, mode) => {
+      const { client, host } = await connected({ persistent: true });
+      await client.saveSettings({
+        harnessDefaults: { [harnessId]: { model } },
+      });
+      const options = {
+        title: "Startup recovery",
+        cwd: tmpdir(),
+        harnessId,
+        runtime: fakeAcpRuntime(mode),
+      };
+      for (const first of [true, false]) {
+        const thread = await client.openThread(options);
+        expect(thread.model).toBe(first ? model : undefined);
+        await client.prompt({
+          threadId: thread.threadId,
+          content: "Send this once",
+        });
+        await host.waitFor(
+          (n) =>
+            isUpdate(thread.threadId, "state_update")(n) &&
+            acpOf(n).stopReason === "end_turn",
+        );
+        const events = (
+          await client.threadTranscript({ threadId: thread.threadId })
+        ).events;
+        const matching = (text: string) =>
+          events.filter((event) => JSON.stringify(event).includes(text));
+        expect(matching("model_retired")).toHaveLength(first ? 1 : 0);
+        expect(matching("user_message_chunk")).toHaveLength(1);
+        expect(
+          (await client.threadState({ threadId: thread.threadId })).model,
+        ).toBeUndefined();
+      }
+      expect(
+        (await client.listHarnesses()).harnesses.find((h) => h.id === harnessId)
+          ?.models,
+      ).toEqual(["sonnet", "opus"]);
+    },
+  );
+  it("preserves a saved pin when initialization fails authentication", async () => {
+    const { client } = await connected({ persistent: true });
+    const model = "gemini-3.5-flash";
+    await client.saveSettings({ harnessDefaults: { gemini: { model } } });
+    const t = await client.openThread({
+      harnessId: "gemini",
+      title: "Login required",
+      cwd: tmpdir(),
+      runtime: fakeAcpRuntime("auth-fail"),
+    });
+    await expect(
+      client.prompt({ threadId: t.threadId, content: "hi" }),
+    ).rejects.toThrow(/not authenticated/);
+    expect((await client.threadState({ threadId: t.threadId })).model).toBe(
+      model,
+    );
+    expect((await client.settings()).harnessDefaults?.gemini?.model).toBe(
+      model,
+    );
+  });
+
   it("distinguishes an explicit harness default from an omitted model on the wire", async () => {
     const { client, host } = await connected({ persistent: true });
     await client.saveSettings({

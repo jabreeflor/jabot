@@ -163,7 +163,7 @@ pub struct HarnessCapabilities {
     pub notes: Option<String>,
 }
 
-pub fn fallback_models(id: &str) -> Vec<String> {
+pub fn fallback_models(id: &str) -> Option<Vec<String>> {
     let models: &[&str] = match id {
         "claude" => &[
             "opus",
@@ -204,9 +204,9 @@ pub fn fallback_models(id: &str) -> Vec<String> {
             "claude-opus-5-5-high",
             "claude-sonnet-5-5-high",
         ],
-        _ => &[],
+        _ => return None,
     };
-    models.iter().map(|s| s.to_string()).collect()
+    Some(models.iter().map(|s| s.to_string()).collect())
 }
 
 pub fn effort_levels(id: &str) -> &[&str] {

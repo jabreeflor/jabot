@@ -79,9 +79,14 @@ export function NewChatView({
     : (harnesses[0]?.id ?? "");
   const selectedHarness = harnesses.find((harness) => harness.id === harnessId);
   const selectedFolder = folders.find((row) => row.id === folder);
-  const selectedModel = selectedHarness
+  const requestedModel = selectedHarness
     ? (pickedByHarness[selectedHarness.id] ?? initialModel(selectedHarness))
     : "";
+
+  const selectedModel =
+    selectedHarness?.models && !selectedHarness.models.includes(requestedModel)
+      ? ""
+      : requestedModel;
 
   async function run(action: () => Promise<void>) {
     if (busy) return;
@@ -104,7 +109,7 @@ export function NewChatView({
         folderId: folder || null,
         task,
         ...(selectedHarness?.supportsModels &&
-        (selectedModel || pickedByHarness[harnessId] === "")
+        (selectedModel || pickedByHarness[harnessId] !== undefined)
           ? { model: selectedModel }
           : {}),
       });

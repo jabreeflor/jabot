@@ -1438,8 +1438,8 @@ impl HostSession {
         let saved_model = defaults.model.filter(|model| {
             let models = self
                 .cached_advertised_models(id)
-                .unwrap_or_else(|| super::harness::catalog::fallback_models(id));
-            models.is_empty() || models.contains(model)
+                .or_else(|| super::harness::catalog::fallback_models(id));
+            models.is_none_or(|ids| ids.contains(model))
         });
         spec.model = params
             .model
