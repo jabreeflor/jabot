@@ -233,6 +233,13 @@ function prKey(pr: PullRequest): string {
  * rather than replacing them. A linked PR that GitHub did not mention is kept:
  * `pr/mine` asks only for what is *open*, and dropping the merged ones would
  * empty the Merged tab the moment somebody signed in.
+ *
+ * The one row GitHub names that the linked board must still vouch for is a
+ * session. `pr/list` stops listing a PR once the thread that opened it is
+ * deleted (the store hides a tombstoned thread's linkage, and never removes
+ * linkage otherwise), while `pr/mine` is only asked on a refresh. So a
+ * `pr/mine` row that names a thread the loaded linked board no longer lists
+ * is naming a deleted one, however "active" it said it was a minute ago.
  */
 export function mergeBoards(
   linked: readonly PullRequest[] | null,
@@ -244,7 +251,11 @@ export function mergeBoards(
     const already = rows.get(prKey(pr));
     rows.set(
       prKey(pr),
-      already ? { ...pr, id: already.id, ...sessionOf(pr, already) } : pr,
+      already
+        ? { ...pr, id: already.id, ...sessionOf(pr, already) }
+        : linked && pr.threadId
+          ? { ...pr, sessionAvailable: false }
+          : pr,
     );
   }
   return [...rows.values()].sort((a, b) =>

@@ -220,4 +220,91 @@ test.describe("PR workspace", () => {
     await expect(page.getByText("ci/legacy")).toBeVisible();
     await captureEvidence(page, "pr-detail-partial-checks-tab");
   });
+
+  /*
+   * Codex re-review of #320: the session is deleted *after* its PR page is
+   * open. The page used to keep drawing the row it was opened from, and the
+   * signed-in board let `pr/mine`'s older "active" outvote `pr/list`'s
+   * "deleted" — so "Open session" stayed up. The next board poll must take
+   * both session controls off the open page, and the chip off the row.
+   */
+  test("a session deleted while its PR page is open loses its controls on the next poll", async ({
+    page,
+    jabot,
+  }) => {
+    test.setTimeout(150_000);
+    const repo = tempRepository();
+    addOrigin(repo.dir, "git@github.com:jabreeflor/jabot.git");
+    const folder = await jabot.rpc<{ folderId: string; cwd: string }>(
+      "folder/register",
+      { path: repo.dir, name: "jabot" },
+    );
+    await jabot.rpc("thread/open", {
+      threadId: "t-auth",
+      title: "Auth migration",
+      cwd: folder.cwd,
+      harnessId: "fake-acp",
+      folderId: folder.folderId,
+      runtime: fakeAcpRuntime("execute"),
+    });
+    await jabot.rpc("session/prompt", {
+      threadId: "t-auth",
+      content: "https://github.com/jabreeflor/jabot/pull/23",
+    });
+    const deadline = Date.now() + 15_000;
+    let listed = { pullRequests: [] as Array<unknown> };
+    while (Date.now() < deadline) {
+      listed = await jabot.rpc("pr/list");
+      if (listed.pullRequests.length > 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    expect(listed.pullRequests.length).toBeGreaterThan(0);
+    await jabot.rpc("pr/refresh");
+    // Signed in, so the board also holds `pr/mine`'s row for #23 — asked
+    // once, while the session was still there.
+    signInAsBoardPrAuthor(gh);
+
+    await openConnectedApp(page, jabot.baseURL);
+    await page.getByRole("button", { name: /^Pull requests/ }).click();
+    await expect(
+      page.getByRole("button", { name: "Auth migration", exact: true }),
+    ).toBeVisible();
+    await page
+      .getByRole("button", { name: "Migrate auth to sessions" })
+      .click();
+    const details = page.getByRole("complementary", {
+      name: "Pull request details",
+    });
+    await expect(details).toContainText("Linked session");
+    await expect(
+      page.getByRole("button", { name: "Open session" }),
+    ).toBeVisible();
+    await captureEvidence(page, "pr-detail-session-live");
+
+    await jabot.rpc("thread/delete", { threadId: "t-auth" });
+    // The host stops listing a deleted thread's PR — which is exactly why
+    // the board must not let `pr/mine`'s older row speak for the session.
+    const after = await jabot.rpc<{ pullRequests: Array<{ number: number }> }>(
+      "pr/list",
+    );
+    expect(after.pullRequests.find((pr) => pr.number === 23)).toBeUndefined();
+    // No navigation: the board's own poll (a minute, idle) is what notices.
+    await expect(
+      page.getByRole("button", { name: "Open session" }),
+    ).toHaveCount(0, { timeout: 90_000 });
+    await expect(details).not.toContainText("Linked session");
+    await expect(
+      page.getByRole("heading", { level: 1, name: /Migrate auth/ }),
+    ).toBeVisible();
+    await captureEvidence(page, "pr-detail-session-deleted-while-open");
+
+    await page
+      .getByRole("button", { name: "Pull requests", exact: true })
+      .click();
+    await expect(page.getByText("Migrate auth to sessions")).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Auth migration", exact: true }),
+    ).toHaveCount(0);
+    await captureEvidence(page, "pr-board-session-deleted-while-open");
+  });
 });

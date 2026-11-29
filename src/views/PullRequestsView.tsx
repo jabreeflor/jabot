@@ -226,11 +226,15 @@ export function PullRequestsView({
   // The PR page draws the board's *current* row, not the one that was
   // clicked: a poll that learns the session was deleted must take "Open
   // session" off the page that is already open. The clicked row stands in
-  // only if the board stops listing it.
-  const selected = useMemo(
-    () => opened && (given.find((pr) => samePr(pr, opened)) ?? opened),
-    [opened, given],
-  );
+  // if the board stops listing it — which, for a row with a session, is the
+  // host saying that session was deleted (`pr/list` drops a deleted
+  // thread's PRs), so the stand-in offers no session.
+  const selected = useMemo(() => {
+    if (!opened) return null;
+    const live = given.find((pr) => samePr(pr, opened));
+    if (live) return live;
+    return opened.threadId ? { ...opened, sessionAvailable: false } : opened;
+  }, [opened, given]);
   // While the host has not answered, whatever rows arrived are stand-ins (a
   // preview's fixtures), not the board — so nothing is counted or drawn.
   const pullRequests = useMemo(() => (loading ? [] : given), [loading, given]);

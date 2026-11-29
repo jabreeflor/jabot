@@ -428,45 +428,63 @@ describe("a session that has been deleted", () => {
     expect(openableThread(other)).toBe("t-new");
   });
 
-  it("is dropped on the next poll, past an older pr/mine answer", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    try {
-      let state: PullRequestView["threadState"] = "active";
-      const client = {
-        listPullRequests: vi.fn(async () => ({
-          pullRequests: [wire({ threadState: state })],
-        })),
-        // Asked once, before the deletion, and never again until a refresh.
-        myPullRequests: vi.fn(async () => ({
-          account: "jabreeflor",
-          pullRequests: [
-            mineWire({
-              number: 23,
-              repo: "jabreeflor/jabot",
-              threadId: "t-auth",
-              threadState: "active",
-            }),
-          ],
-        })),
-      } as unknown as HostClient;
-      const { result } = renderHook(() => usePullRequests(client, true));
-      await waitFor(() =>
-        expect(result.current.pullRequests?.[0]?.mine).toBe(true),
-      );
-      expect(openableThread(result.current.pullRequests![0])).toBe("t-auth");
+  // The real host's answer is the first: `pr/list` stops listing a PR once
+  // its thread is deleted. A row that says "deleted" is the second.
+  it.each([
+    ["drops the row", () => []],
+    ["marks the row deleted", () => [wire({ threadState: "deleted" })]],
+  ] as const)(
+    "is dropped on the next poll, past an older pr/mine answer, when pr/list %s",
+    async (_, afterDelete) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        let deleted = false;
+        const client = {
+          listPullRequests: vi.fn(async () => ({
+            pullRequests: deleted ? afterDelete() : [wire()],
+          })),
+          // Asked once, before the deletion, and never again until a refresh.
+          myPullRequests: vi.fn(async () => ({
+            account: "jabreeflor",
+            pullRequests: [
+              mineWire({
+                number: 23,
+                repo: "jabreeflor/jabot",
+                threadId: "t-auth",
+                threadState: "active",
+              }),
+            ],
+          })),
+        } as unknown as HostClient;
+        const { result } = renderHook(() => usePullRequests(client, true));
+        await waitFor(() =>
+          expect(result.current.pullRequests?.[0]?.mine).toBe(true),
+        );
+        expect(openableThread(result.current.pullRequests![0])).toBe("t-auth");
 
-      state = "deleted";
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(POLL_IDLE_MS);
-      });
-      await waitFor(() =>
-        expect(result.current.pullRequests![0].sessionAvailable).toBe(false),
-      );
-      expect(openableThread(result.current.pullRequests![0])).toBeUndefined();
-      expect(client.myPullRequests).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.useRealTimers();
-    }
+        deleted = true;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(POLL_IDLE_MS);
+        });
+        await waitFor(() =>
+          expect(result.current.pullRequests![0].sessionAvailable).toBe(false),
+        );
+        // Still on the board — GitHub still has it — just without a session.
+        expect(result.current.pullRequests).toHaveLength(1);
+        expect(openableThread(result.current.pullRequests![0])).toBeUndefined();
+        expect(client.myPullRequests).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("is not judged by pr/list before pr/list has answered", () => {
+    const named = mineRow(
+      mineWire({ number: 23, repo: "jabreeflor/jabot", threadId: "t-auth" }),
+    );
+    expect(openableThread(mergeBoards(null, [named])[0])).toBe("t-auth");
+    expect(openableThread(mergeBoards([], [named])[0])).toBeUndefined();
   });
 
   it("draws no session chip on its row", () => {

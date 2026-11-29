@@ -962,6 +962,39 @@ describe("a linked session that has been deleted", () => {
 describe("a linked session deleted while its PR page is open", () => {
   /* Codex re-review of #320: the page drew the row captured at click time,
      so a poll that learned the session was gone left "Open session" up. */
+  it("hides both session controls when the poll drops the row (signed out)", async () => {
+    const client = {
+      pullRequestDetail: vi.fn().mockResolvedValue(rich),
+      pullRequestAction: vi.fn().mockResolvedValue({}),
+    } as unknown as HostClient;
+    const live: PullRequest = {
+      ...workspacePr,
+      threadId: "t1",
+      threadTitle: "Notify",
+      sessionAvailable: true,
+    };
+    const board = (rows: PullRequest[]) => (
+      <PullRequestsView
+        pullRequests={rows}
+        client={client}
+        onOpenThread={vi.fn()}
+      />
+    );
+    const { rerender } = render(board([live]));
+    await userEvent.click(
+      screen.getByRole("button", { name: workspacePr.title }),
+    );
+    await screen.findByText("Linked session");
+
+    // `pr/list` stops listing a PR whose thread was deleted.
+    rerender(board([]));
+    expect(screen.queryByRole("button", { name: "Open session" })).toBeNull();
+    expect(screen.queryByText("Linked session")).toBeNull();
+    expect(
+      screen.getByRole("heading", { level: 1, name: /Add workspace activity/ }),
+    ).toBeInTheDocument();
+  });
+
   it("takes both session controls off the page and the chip off the row", async () => {
     const client = {
       pullRequestDetail: vi.fn().mockResolvedValue(rich),
