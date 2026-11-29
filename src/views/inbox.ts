@@ -82,6 +82,8 @@ export interface HostInbox {
   cards: InboxCard[] | null;
   /** The host's own badge count, not a second classification of these rows. */
   unread: number | null;
+  /** Non-`inbox_events` notification IDs persisted as read on the host (JAB-012). */
+  readIds: ReadonlySet<string>;
   /** Why the last load failed, for the pane that would otherwise look empty. */
   error: string | null;
   loading: boolean;
@@ -90,10 +92,10 @@ export interface HostInbox {
   open: (threadId: string) => Promise<void>;
   /** Whatever the card's own buttons do. Unknown ids are ignored. */
   act: (cardId: string, actionId: string) => Promise<void>;
-  /** Mark a single notification event read on the host (JAB-012). */
-  markRead: (cardId: string) => Promise<void>;
-  /** Mark all unread notification events read on the host (JAB-012). */
-  markAllRead: () => Promise<void>;
+  /** Mark one or more stable notification IDs read on the host (JAB-012). */
+  markRead: (ids: string | readonly string[]) => Promise<boolean>;
+  /** Mark all unread notifications (including synthesized IDs) read on the host (JAB-012). */
+  markAllRead: (notificationIds?: readonly string[]) => Promise<boolean>;
   /** What the OS says about banners (#27). `null` until asked, and on any host
       that will not answer — the Inbox is complete without it. */
   notify: NotifyStatusResult | null;
@@ -251,32 +253,86 @@ export function useInbox(
   );
 
   const markRead = useCallback(
-    async (cardId: string) => {
-      if (!client || typeof client.markInboxRead !== "function") return;
-      if (!snapshot?.events.has(cardId)) return;
+    async (ids: string | readonly string[]): Promise<boolean> => {
+      const targetIds = (Array.isArray(ids) ? ids : [ids])
+        .map((id) => id.trim())
+        .filter(Boolean);
+      if (targetIds.length === 0) return false;
+      if (!client || typeof client.markInboxRead !== "function") {
+        setError("Host connection unavailable — could not save read state.");
+        return false;
+      }
       try {
-        await client.markInboxRead({ eventId: cardId });
+        await client.markInboxRead(
+          targetIds.length === 1
+            ? { notificationId: targetIds[0] }
+            : { notificationIds: targetIds },
+        );
+        const now = new Date().toISOString();
+        const markedSet = new Set(targetIds);
+        setSnapshot((prev) => {
+          if (!prev) return prev;
+          const nextReadIds = new Set(prev.readIds);
+          for (const id of targetIds) nextReadIds.add(id);
+          return {
+            ...prev,
+            cards: prev.cards.map((card) =>
+              markedSet.has(card.id) && !card.readAt
+                ? { ...card, readAt: now }
+                : card,
+            ),
+            readIds: nextReadIds,
+          };
+        });
         setError(null);
+        reload();
+        return true;
       } catch (err: unknown) {
         setError(message(err));
-      } finally {
-        reload();
+        return false;
       }
     },
-    [client, snapshot, reload],
+    [client, reload],
   );
 
-  const markAllRead = useCallback(async () => {
-    if (!client || typeof client.markInboxRead !== "function") return;
-    try {
-      await client.markInboxRead({ all: true });
-      setError(null);
-    } catch (err: unknown) {
-      setError(message(err));
-    } finally {
-      reload();
-    }
-  }, [client, reload]);
+  const markAllRead = useCallback(
+    async (notificationIds: readonly string[] = []): Promise<boolean> => {
+      if (!client || typeof client.markInboxRead !== "function") {
+        setError("Host connection unavailable — could not save read state.");
+        return false;
+      }
+      const extraIds = notificationIds.map((id) => id.trim()).filter(Boolean);
+      try {
+        await client.markInboxRead({
+          all: true,
+          notificationIds: extraIds.length > 0 ? extraIds : undefined,
+        });
+        const now = new Date().toISOString();
+        setSnapshot((prev) => {
+          if (!prev) return prev;
+          const nextReadIds = new Set(prev.readIds);
+          for (const id of extraIds) nextReadIds.add(id);
+          return {
+            ...prev,
+            cards: prev.cards.map((card) =>
+              card.section === "sleeping" || card.readAt
+                ? card
+                : { ...card, readAt: now },
+            ),
+            readIds: nextReadIds,
+            unread: 0,
+          };
+        });
+        setError(null);
+        reload();
+        return true;
+      } catch (err: unknown) {
+        setError(message(err));
+        return false;
+      }
+    },
+    [client, reload],
+  );
 
   const cards = useMemo(
     () =>
@@ -286,9 +342,15 @@ export function useInbox(
     [snapshot, bots],
   );
 
+  const readIds = useMemo(
+    () => snapshot?.readIds ?? EMPTY_READ_IDS,
+    [snapshot],
+  );
+
   return {
     cards,
     unread: snapshot?.unread ?? null,
+    readIds,
     error,
     loading,
     reload,
@@ -299,6 +361,8 @@ export function useInbox(
     notify,
   };
 }
+
+const EMPTY_READ_IDS: ReadonlySet<string> = new Set();
 
 /** The notifications that change what the Inbox says. */
 const LIVE: readonly string[] = [
@@ -313,6 +377,8 @@ const LIVE: readonly string[] = [
 interface Snapshot {
   cards: ProjectedCard[];
   unread: number;
+  /** Non-`inbox_events` notification IDs persisted as read on the host. */
+  readIds: ReadonlySet<string>;
   /** Per thread, so a card knows whether opening it is a reopen. */
   states: Map<string, ThreadOverlayState>;
   /** Per event id, for the journey line a card expands onto. */
@@ -336,6 +402,7 @@ async function load(client: HostClient): Promise<Snapshot> {
     // resurfaced from sleeping itself, and filters the tabs off the kind.
     cards: [...projection.needs, ...projection.done, ...projection.sleeping],
     unread: projection.unread,
+    readIds: new Set(listed.readIds ?? []),
     states,
     events,
   };
@@ -417,6 +484,9 @@ function cardRow(
     summary: card.summary,
     createdAt: card.at,
     readAt: card.readAt ?? null,
+    runId: card.runId,
+    payload: card.payload,
+    backingEventIds: card.backingEventIds,
     source: cardSource(card.botId, bots),
     detail: detail(card, snapshot),
   };

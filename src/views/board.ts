@@ -1,19 +1,28 @@
 //! In-app Kanban Board state & host persistence hook (JAB-015).
 //!
 //! Talks to `board/list`, `board/create`, `board/update`, and `board/delete`
-//! on the Rust host when connected, and falls back to an in-memory local board
-//! (seeded with realistic dev & non-dev fixtures when `fixtures` is true) so
-//! preview builds and unit tests stay interactive.
+//! on the Rust host when connected. In-memory local writes are strictly
+//! restricted to preview builds (`fixtures === true`); inside the desktop app
+//! (`fixtures === false`), writes are refused until durable SQLite host
+//! storage is connected so cards can never silently vanish on connect/reload.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import type {
   BoardCard,
   BoardCardDraft,
   BoardPriority,
   BoardStatus,
+  ThreadState,
+  ThreadSummary,
 } from "../components/types";
-import type { BoardCardView, BoardUpdateParams, HostClient } from "../host";
+import type {
+  BoardCardView,
+  BoardUpdateParams,
+  HostClient,
+  ThreadOverlayState,
+  ThreadStateResult,
+} from "../host";
 
 export interface BoardColumnSpec {
   id: BoardStatus;
@@ -38,6 +47,9 @@ export const BOARD_CATEGORIES = [
 ] as const;
 
 export const BOARD_PRIORITIES: readonly BoardPriority[] = ["P1", "P2", "P3"];
+
+export const BOARD_UNAVAILABLE_ERROR =
+  "Board storage is unavailable until the host connects.";
 
 export function initialBoardFixtures(): BoardCard[] {
   const now = "2026-08-20T14:00:00.000Z";
@@ -110,8 +122,12 @@ export function initialBoardFixtures(): BoardCard[] {
 }
 
 export interface BoardState {
-  /** `null` only while a live host has not answered yet; fixtures fill preview mode. */
+  /** `null` while a live host has not answered yet or when desktop storage is unavailable. */
   cards: BoardCard[] | null;
+  /** True when durable host storage (or preview mode) is ready for writes. */
+  ready: boolean;
+  /** True inside the desktop app when the host is disconnected/connecting. */
+  unavailable: boolean;
   loading: boolean;
   error: string | null;
   reload: () => void;
@@ -120,7 +136,7 @@ export interface BoardState {
     cardId: string,
     patch: Partial<BoardCardDraft>,
   ) => Promise<BoardCard>;
-  move: (cardId: string, status: BoardStatus) => Promise<void>;
+  move: (cardId: string, status: BoardStatus) => Promise<boolean>;
   remove: (cardId: string) => Promise<void>;
 }
 
@@ -165,10 +181,16 @@ export function useBoard(
   const [generation, setGeneration] = useState(0);
 
   const live = hasBoardHost(client);
+  const preview = !live && fixtures;
+  const ready = live || preview;
+  const unavailable = !ready;
   const reload = useCallback(() => setGeneration((n) => n + 1), []);
 
   useEffect(() => {
-    if (!live) return;
+    if (!live) {
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     client
@@ -211,6 +233,10 @@ export function useBoard(
         setError(null);
         return card;
       }
+      if (!preview) {
+        setError(BOARD_UNAVAILABLE_ERROR);
+        throw new Error(BOARD_UNAVAILABLE_ERROR);
+      }
       const now = new Date().toISOString();
       const card: BoardCard = {
         id: `local-card-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -230,7 +256,7 @@ export function useBoard(
       setLocalCards((prev) => [...prev, card]);
       return card;
     },
-    [client, live, localCards],
+    [client, live, preview, localCards],
   );
 
   const update = useCallback(
@@ -267,6 +293,10 @@ export function useBoard(
         );
         setError(null);
         return saved;
+      }
+      if (!preview) {
+        setError(BOARD_UNAVAILABLE_ERROR);
+        throw new Error(BOARD_UNAVAILABLE_ERROR);
       }
       let updatedCard: BoardCard | null = null;
       const now = new Date().toISOString();
@@ -310,15 +340,17 @@ export function useBoard(
       if (!updatedCard) throw new Error("Board card not found.");
       return updatedCard;
     },
-    [client, live],
+    [client, live, preview],
   );
 
   const move = useCallback(
-    async (cardId: string, status: BoardStatus): Promise<void> => {
+    async (cardId: string, status: BoardStatus): Promise<boolean> => {
       try {
         await update(cardId, { status });
+        return true;
       } catch (err: unknown) {
         setError(err instanceof Error ? err.message : String(err));
+        return false;
       }
     },
     [update],
@@ -334,15 +366,21 @@ export function useBoard(
         setError(null);
         return;
       }
+      if (!preview) {
+        setError(BOARD_UNAVAILABLE_ERROR);
+        throw new Error(BOARD_UNAVAILABLE_ERROR);
+      }
       setLocalCards((prev) => prev.filter((row) => row.id !== cardId));
     },
-    [client, live],
+    [client, live, preview],
   );
 
-  const cards = live ? hostCards : localCards;
+  const cards = live ? hostCards : preview ? localCards : null;
 
   return {
     cards,
+    ready,
+    unavailable,
     loading,
     error,
     reload,
@@ -350,5 +388,147 @@ export function useBoard(
     update,
     move,
     remove,
+  };
+}
+
+function overlayToThreadState(state: ThreadOverlayState): ThreadState {
+  switch (state) {
+    case "folded":
+    case "resurfaced":
+    case "archived":
+      return state;
+    default:
+      return "active";
+  }
+}
+
+function summaryFromThreadState(state: ThreadStateResult): ThreadSummary {
+  return {
+    id: state.threadId,
+    folderId: state.folderId ?? null,
+    botId: state.botId ?? null,
+    harnessId: state.harnessId,
+    title: state.title,
+    state: overlayToThreadState(state.state),
+    foldPolicy: state.foldPolicy,
+    runState: state.latestRun?.state ?? null,
+  };
+}
+
+export interface BoardLinkedThreads {
+  /** Known sidebar threads merged with host-resolved folded/archived threads. */
+  threads: ThreadSummary[];
+  /** Linked thread IDs confirmed deleted or missing on the host. */
+  deletedThreadIds: ReadonlySet<string>;
+  /** Linked thread IDs currently being queried from the host. */
+  resolvingThreadIds: ReadonlySet<string>;
+}
+
+/**
+ * Resolve Board cards' linked threads beyond the active sidebar rows.
+ *
+ * `folder/list` hides folded and archived threads by design, so looking up a
+ * linked session only in sidebar rows drops its title and live status the
+ * moment it is folded or archived. This hook queries `thread/state` for any
+ * linked thread absent from `knownThreads`, preserving folded/archived
+ * activity and distinguishing deleted threads without mutating card status.
+ */
+export function useBoardLinkedThreads(
+  client: HostClient | null,
+  cards: readonly BoardCard[] | null,
+  knownThreads: readonly ThreadSummary[],
+  refreshKey = 0,
+): BoardLinkedThreads {
+  const [resolved, setResolved] = useState<ReadonlyMap<string, ThreadSummary>>(
+    () => new Map(),
+  );
+  const [deletedIds, setDeletedIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [resolvingIds, setResolvingIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+
+  const knownIdSet = useMemo(
+    () => new Set(knownThreads.map((t) => t.id)),
+    [knownThreads],
+  );
+
+  const missingIds = useMemo(() => {
+    if (!cards) return [] as string[];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const card of cards) {
+      const id = card.linkedThreadId;
+      if (!id || knownIdSet.has(id) || seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+    }
+    return out.sort();
+  }, [cards, knownIdSet]);
+
+  const missingKey = missingIds.join("\0");
+
+  useEffect(() => {
+    if (
+      !client ||
+      typeof client.threadState !== "function" ||
+      missingIds.length === 0
+    ) {
+      setResolvingIds((prev) => (prev.size === 0 ? prev : new Set()));
+      if (missingIds.length === 0) {
+        setResolved((prev) => (prev.size === 0 ? prev : new Map()));
+        setDeletedIds((prev) => (prev.size === 0 ? prev : new Set()));
+      }
+      return;
+    }
+
+    let cancelled = false;
+    setResolvingIds(new Set(missingIds));
+
+    void Promise.all(
+      missingIds.map(async (threadId) => {
+        try {
+          const state = await client.threadState({ threadId });
+          if (state.state === "deleted" || Boolean(state.deletedAt)) {
+            return { threadId, summary: null as ThreadSummary | null };
+          }
+          return { threadId, summary: summaryFromThreadState(state) };
+        } catch {
+          return { threadId, summary: null as ThreadSummary | null };
+        }
+      }),
+    ).then((results) => {
+      if (cancelled) return;
+      const nextResolved = new Map<string, ThreadSummary>();
+      const nextDeleted = new Set<string>();
+      for (const { threadId, summary } of results) {
+        if (summary) nextResolved.set(threadId, summary);
+        else nextDeleted.add(threadId);
+      }
+      setResolved(nextResolved);
+      setDeletedIds(nextDeleted);
+      setResolvingIds(new Set());
+    });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, missingKey, refreshKey]);
+
+  const threads = useMemo(() => {
+    if (resolved.size === 0) return [...knownThreads];
+    const merged = [...knownThreads];
+    for (const [id, summary] of resolved.entries()) {
+      if (!knownIdSet.has(id)) merged.push(summary);
+    }
+    return merged;
+  }, [knownThreads, knownIdSet, resolved]);
+
+  return {
+    threads,
+    deletedThreadIds: deletedIds,
+    resolvingThreadIds: resolvingIds,
   };
 }

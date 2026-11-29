@@ -94,8 +94,52 @@ describe("board cards over the host protocol", () => {
       }),
     ).rejects.toBeInstanceOf(HostRpcError);
 
-    await expect(client.markInboxRead({ all: true })).resolves.toMatchObject({
-      unread: 0,
-    });
+    // Out-of-bounds caller-supplied sortOrder is rejected (no i64 overflow).
+    await expect(
+      client.createBoardCard({
+        title: "Negative sort",
+        sortOrder: -1,
+      }),
+    ).rejects.toBeInstanceOf(HostRpcError);
+    await expect(
+      client.createBoardCard({
+        title: "Overflow sort",
+        sortOrder: 2_000_000_000,
+      }),
+    ).rejects.toBeInstanceOf(HostRpcError);
+  });
+
+  it("reports actual inbox/markRead row counts and persists synthesized notification IDs across restart", async () => {
+    const dataDir = mkdtempSync(path.join(tmpdir(), "jabot-hostd-notif-"));
+    const first = await connected(dataDir);
+
+    // Missing eventId reports updated: 0 (not 1).
+    await expect(
+      first.client.markInboxRead({ eventId: "no-such-event" }),
+    ).resolves.toMatchObject({ updated: 0, unread: 0 });
+
+    // Synthesized schedule & PR IDs persist and deduplicate.
+    await expect(
+      first.client.markInboxRead({ notificationId: "schedule:s1:f1" }),
+    ).resolves.toMatchObject({ updated: 1 });
+    await expect(
+      first.client.markInboxRead({ notificationId: "schedule:s1:f1" }),
+    ).resolves.toMatchObject({ updated: 0 });
+    await expect(
+      first.client.markInboxRead({
+        all: true,
+        notificationIds: ["schedule:s1:f1", "pr:pr-42"],
+      }),
+    ).resolves.toMatchObject({ updated: 1, unread: 0 });
+
+    // Restart the host and confirm readIds survived in SQLite.
+    await first.host.dispose();
+    running.splice(running.indexOf(first.host), 1);
+
+    const second = await connected(dataDir);
+    const listed = await second.client.inbox();
+    expect(listed.readIds).toEqual(
+      expect.arrayContaining(["schedule:s1:f1", "pr:pr-42"]),
+    );
   });
 });

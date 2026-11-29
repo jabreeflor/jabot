@@ -7,7 +7,7 @@
 //!   2. Unread updates (blue unread dot)
 //!   3. Read & earlier / Still sleeping (quiet styling)
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { Avatar } from "../components/avatar";
 import {
@@ -18,232 +18,56 @@ import {
   PullRequestMergedIcon,
 } from "../components/Icon";
 import { formatWhen } from "../components/format";
-import { inboxTag, prTag, type Tag } from "../components/status";
 import { Tabs, tabButtonId, type TabSpec } from "../components/Tabs";
 import type { NotifyStatusResult, ScheduleView } from "../host";
-import type {
-  CardSource,
-  InboxCard,
-  InboxDetail,
-  InboxKind,
-  PullRequest,
-} from "../components/types";
+import type { InboxCard, PullRequest } from "../components/types";
+import {
+  ACTION_REQUIRED_KINDS,
+  FAILURE_KINDS,
+  buildNotificationFeed,
+  collectUnreadTargetIds,
+  summarizeNotificationFeed,
+  type NotificationCategory,
+  type NotificationItem,
+} from "./notifications";
 
-export type NotificationCategory =
-  "all" | "action" | "chats" | "schedules" | "prs" | "failures";
+export { ACTION_REQUIRED_KINDS, FAILURE_KINDS, type NotificationCategory };
 
-export const ACTION_REQUIRED_KINDS: readonly InboxKind[] = [
-  "permission",
-  "question",
-  "plan",
-  "judgment_call",
-  "needs_you",
-];
-
-export const FAILURE_KINDS: readonly InboxKind[] = ["failed", "lost", "stuck"];
-
-interface NotificationItem {
-  id: string;
-  /** Underlying inbox card id when backed by `inbox_events` / live ask. */
-  cardId?: string;
-  threadId?: string;
-  title: string;
-  summary: string;
-  createdAt: string;
-  tag: Tag;
-  categories: readonly NotificationCategory[];
-  actionRequired: boolean;
-  failure: boolean;
-  sleeping: boolean;
-  read: boolean;
-  /** Icon / avatar visual for the row. */
-  visual:
-    | { type: "card"; source: CardSource }
-    | { type: "schedule" }
-    | { type: "pr"; status: PullRequest["status"] };
-  /** What primary click-through navigates to. */
-  target: "thread" | "schedules" | "prs";
-  detail?: InboxDetail;
-}
+/** Refresh schedule fires while Notifications is open (mirrors SchedulesView). */
+const SCHEDULE_POLL_MS = 10_000;
 
 function bannersRefused(notify?: NotifyStatusResult | null): boolean {
   return notify?.supported === true && notify.authorization === "denied";
 }
 
-function classifyCardCategories(card: InboxCard): NotificationCategory[] {
-  const cats = new Set<NotificationCategory>();
-  if (ACTION_REQUIRED_KINDS.includes(card.kind)) {
-    cats.add("action");
-  }
-  if (FAILURE_KINDS.includes(card.kind)) {
-    cats.add("failures");
-  }
-  if (card.kind === "pr") {
-    cats.add("prs");
-  } else {
-    cats.add("chats");
-  }
-  const combined = `${card.title} ${card.summary}`.toLowerCase();
-  if (
-    combined.includes("schedule") ||
-    combined.includes("digest") ||
-    combined.includes("nightly") ||
-    combined.includes("cron")
-  ) {
-    cats.add("schedules");
-  }
-  return [...cats];
-}
-
-/** Count how many inbox cards require direct human action. */
+/** Count how many unified notifications require direct human action. */
 export function countActionRequired(
   cards: readonly InboxCard[],
   pullRequests: readonly PullRequest[] = [],
+  schedules: readonly ScheduleView[] = [],
+  readIds?: ReadonlySet<string>,
 ): number {
-  const cardActions = cards.filter(
-    (card) =>
-      ACTION_REQUIRED_KINDS.includes(card.kind) ||
-      FAILURE_KINDS.includes(card.kind),
-  ).length;
-  const prThreads = new Set(
-    cards.filter((card) => card.kind === "pr").map((card) => card.threadId),
-  );
-  const failingPrs = pullRequests.filter(
-    (pr) =>
-      pr.status === "open" &&
-      pr.checkState === "failing" &&
-      (!pr.threadId || !prThreads.has(pr.threadId)),
-  ).length;
-  return cardActions + failingPrs;
-}
-
-function buildItems(
-  cards: readonly InboxCard[],
-  schedules: readonly ScheduleView[],
-  pullRequests: readonly PullRequest[],
-  localReadIds: ReadonlySet<string>,
-): NotificationItem[] {
-  const items: NotificationItem[] = [];
-  const coveredPrThreads = new Set<string>();
-  const coveredThreads = new Set<string>();
-
-  for (const card of cards) {
-    coveredThreads.add(card.threadId);
-    if (card.kind === "pr") coveredPrThreads.add(card.threadId);
-    const actionRequired = ACTION_REQUIRED_KINDS.includes(card.kind);
-    const failure = FAILURE_KINDS.includes(card.kind);
-    const sleeping = card.kind === "folded";
-    const read =
-      !sleeping && (Boolean(card.readAt) || localReadIds.has(card.id));
-
-    items.push({
-      id: card.id,
-      cardId: card.id,
-      threadId: card.threadId,
-      title: card.title,
-      summary: card.summary,
-      createdAt: card.createdAt,
-      tag: inboxTag(card.kind),
-      categories: classifyCardCategories(card),
-      actionRequired,
-      failure,
-      sleeping,
-      read,
-      visual: { type: "card", source: card.source },
-      target: "thread",
-      detail: card.detail,
-    });
-  }
-
-  for (const schedule of schedules) {
-    const recentFires = schedule.recentFires.slice(0, 3);
-    for (const fire of recentFires) {
-      const id = `schedule:${schedule.scheduleId}:${fire.fireId}`;
-      const isFailed = fire.state === "failed";
-      const cats: NotificationCategory[] = isFailed
-        ? ["schedules", "failures"]
-        : ["schedules"];
-      const tag: Tag = isFailed
-        ? { label: "Schedule failed", tone: "bad" }
-        : fire.state === "delivered"
-          ? { label: "Scheduled run", tone: "done" }
-          : fire.state === "skipped"
-            ? { label: "Skipped", tone: "quiet" }
-            : { label: "Running", tone: "needs" };
-      const summary =
-        fire.detail ||
-        (fire.caughtUp
-          ? `Caught up · ${schedule.botName}`
-          : `${schedule.botName} · ${schedule.cron}`);
-      const read = localReadIds.has(id) || fire.state === "skipped";
-      items.push({
-        id,
-        threadId: fire.threadId ?? schedule.threadId,
-        title: `${schedule.name}`,
-        summary,
-        createdAt: fire.firedAt,
-        tag,
-        categories: cats,
-        actionRequired: false,
-        failure: isFailed,
-        sleeping: false,
-        read,
-        visual: { type: "schedule" },
-        target: fire.threadId || schedule.threadId ? "thread" : "schedules",
-      });
-    }
-  }
-
-  for (const pr of pullRequests) {
-    if (pr.threadId && coveredPrThreads.has(pr.threadId)) continue;
-    const isFailing = pr.status === "open" && pr.checkState === "failing";
-    const isOpen = pr.status === "open";
-    if (!isOpen && pr.status !== "merged") continue;
-    const id = `pr:${pr.id}`;
-    const cats: NotificationCategory[] = ["prs"];
-    if (isFailing) {
-      cats.push("failures", "action");
-    }
-    const read = localReadIds.has(id) || (pr.status === "merged" && !isFailing);
-    items.push({
-      id,
-      threadId: pr.threadId,
-      title: `${pr.repo}#${pr.number} · ${pr.title}`,
-      summary:
-        pr.summary ??
-        (isFailing
-          ? "CI checks failing — needs attention"
-          : pr.status === "merged"
-            ? "Pull request merged"
-            : `${pr.headRef ?? "branch"} → ${pr.baseRef ?? "main"}`),
-      createdAt: pr.updatedAt,
-      tag: prTag(pr),
-      categories: cats,
-      actionRequired: isFailing,
-      failure: isFailing,
-      sleeping: false,
-      read,
-      visual: { type: "pr", status: pr.status },
-      target: "prs",
-    });
-  }
-
-  // Keep original thread coverage variable used for future extensibility
-  void coveredThreads;
-
-  return items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const feed = buildNotificationFeed({
+    cards,
+    schedules,
+    pullRequests,
+    readIds,
+  });
+  return summarizeNotificationFeed(feed).actionRequiredTotal;
 }
 
 export function InboxView({
   cards,
   schedules = [],
   pullRequests = [],
+  readIds,
   now,
   error,
   loading,
   onOpenThread,
   onOpenSchedules,
   onOpenPullRequests,
+  onRefreshSchedules,
   onAction,
   onMarkRead,
   onMarkAllRead,
@@ -254,51 +78,61 @@ export function InboxView({
   schedules?: readonly ScheduleView[];
   /** Pull requests aggregated into the unified notification feed. */
   pullRequests?: readonly PullRequest[];
+  /** Persisted read notification IDs from host or shell state. */
+  readIds?: ReadonlySet<string>;
   /** Injected so "10:12" is not a moving target in tests. */
   now?: Date;
   error?: string | null;
   loading?: boolean;
   onOpenThread: (threadId: string) => void;
   onOpenSchedules?: () => void;
-  onOpenPullRequests?: () => void;
+  onOpenPullRequests?: (prId?: string) => void;
+  /** Re-read schedule runs while Notifications stays open. */
+  onRefreshSchedules?: () => void;
   onAction?: (cardId: string, actionId: string) => void;
-  onMarkRead?: (cardId: string) => void;
-  onMarkAllRead?: () => void;
+  /** Mark a notification read; returning `false` or rejecting reconciles without marking read. */
+  onMarkRead?: (
+    notificationId: string,
+    targetIds?: readonly string[],
+  ) => void | boolean | Promise<void | boolean>;
+  /** Bulk mark all unread notifications read (receives every unread target ID). */
+  onMarkAllRead?: (
+    targetIds?: readonly string[],
+  ) => void | boolean | Promise<void | boolean>;
   notify?: NotifyStatusResult | null;
 }) {
   const [category, setCategory] = useState<NotificationCategory>("all");
-  const [localReadIds, setLocalReadIds] = useState<ReadonlySet<string>>(
+  const [fallbackReadIds, setFallbackReadIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const [localError, setLocalError] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(
     cards.find((card) => card.detail)?.id ?? null,
   );
 
+  // Refresh schedule activity on open and periodically while Notifications is mounted.
+  useEffect(() => {
+    if (!onRefreshSchedules) return;
+    onRefreshSchedules();
+    const timer = window.setInterval(onRefreshSchedules, SCHEDULE_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [onRefreshSchedules]);
+
+  const controlledRead = readIds !== undefined;
+  const effectiveReadIds = readIds ?? fallbackReadIds;
+
   const allItems = useMemo(
-    () => buildItems(cards, schedules, pullRequests, localReadIds),
-    [cards, schedules, pullRequests, localReadIds],
+    () =>
+      buildNotificationFeed({
+        cards,
+        schedules,
+        pullRequests,
+        readIds: effectiveReadIds,
+      }),
+    [cards, schedules, pullRequests, effectiveReadIds],
   );
 
-  const counts = useMemo(() => {
-    const byCategory: Record<NotificationCategory, number> = {
-      all: allItems.filter((item) => !item.sleeping).length,
-      action: 0,
-      chats: 0,
-      schedules: 0,
-      prs: 0,
-      failures: 0,
-    };
-    let unreadTotal = 0;
-    for (const item of allItems) {
-      if (!item.sleeping && !item.read) unreadTotal += 1;
-      for (const cat of item.categories) {
-        if (cat === "all") continue;
-        if (item.sleeping && cat !== "chats") continue;
-        byCategory[cat] += 1;
-      }
-    }
-    return { byCategory, unreadTotal };
-  }, [allItems]);
+  const counts = useMemo(() => summarizeNotificationFeed(allItems), [allItems]);
 
   const tabs: readonly TabSpec<NotificationCategory>[] = useMemo(
     () => [
@@ -356,32 +190,59 @@ export function InboxView({
       ? matching.filter((item) => item.sleeping)
       : [];
 
-  function handleMarkRead(item: NotificationItem) {
-    setLocalReadIds((prev) => {
-      const next = new Set(prev);
-      next.add(item.id);
-      return next;
-    });
-    if (item.cardId) onMarkRead?.(item.cardId);
+  async function handleMarkRead(item: NotificationItem) {
+    setLocalError(null);
+    const targets =
+      item.readTargetIds.length > 0 ? item.readTargetIds : [item.id];
+    const extraTargets =
+      targets.length === 1 && targets[0] === item.id ? undefined : targets;
+    try {
+      const result = onMarkRead
+        ? await (extraTargets
+            ? onMarkRead(item.id, extraTargets)
+            : onMarkRead(item.id))
+        : true;
+      if (result === false) return;
+      if (!controlledRead) {
+        setFallbackReadIds((prev) => {
+          const next = new Set(prev);
+          next.add(item.id);
+          for (const target of targets) next.add(target);
+          return next;
+        });
+      }
+    } catch (err: unknown) {
+      setLocalError(err instanceof Error ? err.message : String(err));
+    }
   }
 
-  function handleMarkAllRead() {
-    setLocalReadIds((prev) => {
-      const next = new Set(prev);
-      for (const item of allItems) {
-        if (!item.sleeping) next.add(item.id);
+  async function handleMarkAllRead() {
+    setLocalError(null);
+    const targets = collectUnreadTargetIds(allItems);
+    try {
+      const result = onMarkAllRead ? await onMarkAllRead(targets) : true;
+      if (result === false) return;
+      if (!controlledRead) {
+        setFallbackReadIds((prev) => {
+          const next = new Set(prev);
+          for (const item of allItems) {
+            if (!item.sleeping) next.add(item.id);
+          }
+          for (const target of targets) next.add(target);
+          return next;
+        });
       }
-      return next;
-    });
-    onMarkAllRead?.();
+    } catch (err: unknown) {
+      setLocalError(err instanceof Error ? err.message : String(err));
+    }
   }
 
   function handleOpenSource(item: NotificationItem) {
     if (!item.sleeping && !item.read) {
-      handleMarkRead(item);
+      void handleMarkRead(item);
     }
     if (item.target === "prs" && onOpenPullRequests) {
-      onOpenPullRequests();
+      onOpenPullRequests(item.prId);
       return;
     }
     if (item.target === "schedules" && onOpenSchedules) {
@@ -392,6 +253,8 @@ export function InboxView({
       onOpenThread(item.threadId);
     }
   }
+
+  const displayError = error ?? localError;
 
   const hasAnyVisible =
     actionGroup.length > 0 ||
@@ -427,7 +290,9 @@ export function InboxView({
                   type="button"
                   className="btn"
                   disabled={counts.unreadTotal === 0}
-                  onClick={handleMarkAllRead}
+                  onClick={() => {
+                    void handleMarkAllRead();
+                  }}
                 >
                   Mark all read
                 </button>
@@ -450,9 +315,9 @@ export function InboxView({
             onChange={setCategory}
           />
 
-          {error && (
+          {displayError && (
             <div className="page-empty" role="alert">
-              {error}
+              {displayError}
             </div>
           )}
 
@@ -496,7 +361,9 @@ export function InboxView({
                       }
                     }}
                     onOpenSource={() => handleOpenSource(item)}
-                    onMarkRead={() => handleMarkRead(item)}
+                    onMarkRead={() => {
+                      void handleMarkRead(item);
+                    }}
                     onAction={onAction}
                   />
                 ))}
@@ -523,7 +390,9 @@ export function InboxView({
                       }
                     }}
                     onOpenSource={() => handleOpenSource(item)}
-                    onMarkRead={() => handleMarkRead(item)}
+                    onMarkRead={() => {
+                      void handleMarkRead(item);
+                    }}
                     onAction={onAction}
                   />
                 ))}
@@ -549,7 +418,9 @@ export function InboxView({
                       }
                     }}
                     onOpenSource={() => handleOpenSource(item)}
-                    onMarkRead={() => handleMarkRead(item)}
+                    onMarkRead={() => {
+                      void handleMarkRead(item);
+                    }}
                     onAction={onAction}
                   />
                 ))}
@@ -570,7 +441,9 @@ export function InboxView({
                     open={false}
                     onToggle={() => handleOpenSource(item)}
                     onOpenSource={() => handleOpenSource(item)}
-                    onMarkRead={() => handleMarkRead(item)}
+                    onMarkRead={() => {
+                      void handleMarkRead(item);
+                    }}
                     onAction={onAction}
                   />
                 ))}

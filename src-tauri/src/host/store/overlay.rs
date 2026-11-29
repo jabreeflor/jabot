@@ -854,12 +854,14 @@ pub fn bot_previews(conn: &Connection) -> Result<HashMap<String, String>, StoreE
 
 /// An event the host answered on the user's behalf is recorded but never
 /// badged — it is an away-log entry, not something the human still owes.
-pub fn mark_inbox_event_read(conn: &Connection, id: &str) -> Result<(), StoreError> {
-    conn.execute(
+/// Returns the actual affected row count (`1` when newly marked read, `0` when
+/// missing or already read).
+pub fn mark_inbox_event_read(conn: &Connection, id: &str) -> Result<usize, StoreError> {
+    let changed = conn.execute(
         "UPDATE inbox_events SET read_at = ?2 WHERE id = ?1 AND read_at IS NULL",
         params![id, now_utc()],
     )?;
-    Ok(())
+    Ok(changed)
 }
 
 /// Mark this thread's newest undismissed card of one kind read.
@@ -908,6 +910,46 @@ pub fn mark_all_inbox_read(conn: &Connection) -> Result<usize, StoreError> {
         params![now_utc()],
     )?;
     Ok(changed)
+}
+
+/// Persist read state for any stable Notification Center item ID (JAB-012).
+///
+/// If the ID matches a row in `inbox_events`, that row's `read_at` is updated
+/// (returning `0` when already read so no duplicate marker is written).
+/// Otherwise — for synthesized schedule fires, pull request items, or live
+/// pending permission/interaction asks — the ID is recorded in
+/// `notification_reads` with `ON CONFLICT DO NOTHING`.
+pub fn mark_notification_read(conn: &Connection, id: &str) -> Result<usize, StoreError> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return Err(StoreError::invalid("notificationId must not be empty"));
+    }
+    let exists_in_inbox: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM inbox_events WHERE id = ?1)",
+        [trimmed],
+        |row| row.get(0),
+    )?;
+    if exists_in_inbox {
+        return mark_inbox_event_read(conn, trimmed);
+    }
+    let changed = conn.execute(
+        "INSERT INTO notification_reads (notification_id, read_at)
+         VALUES (?1, ?2)
+         ON CONFLICT(notification_id) DO NOTHING",
+        params![trimmed, now_utc()],
+    )?;
+    Ok(changed)
+}
+
+/// Every non-`inbox_events` notification ID the user has marked read (JAB-012).
+pub fn list_notification_reads(conn: &Connection) -> Result<Vec<String>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT notification_id FROM notification_reads ORDER BY read_at DESC, notification_id ASC",
+    )?;
+    let rows = stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<Vec<String>, _>>()?;
+    Ok(rows)
 }
 
 /// One receipt per thread; a re-spawn overwrites it because the live session is

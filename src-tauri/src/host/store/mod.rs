@@ -846,7 +846,7 @@ impl Store {
         overlay::count_unread_inbox_by_bot(&self.conn)
     }
 
-    pub fn mark_inbox_event_read(&self, id: &str) -> Result<(), StoreError> {
+    pub fn mark_inbox_event_read(&self, id: &str) -> Result<usize, StoreError> {
         overlay::mark_inbox_event_read(&self.conn, id)
     }
 
@@ -860,6 +860,14 @@ impl Store {
 
     pub fn mark_all_inbox_read(&self) -> Result<usize, StoreError> {
         overlay::mark_all_inbox_read(&self.conn)
+    }
+
+    pub fn mark_notification_read(&self, id: &str) -> Result<usize, StoreError> {
+        overlay::mark_notification_read(&self.conn, id)
+    }
+
+    pub fn list_notification_reads(&self) -> Result<Vec<String>, StoreError> {
+        overlay::list_notification_reads(&self.conn)
     }
 
     pub fn list_board_cards(&self) -> Result<Vec<BoardCardRow>, StoreError> {

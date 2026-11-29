@@ -6,7 +6,13 @@
 //! thread and/or Pull Request to show live activity without ever silently
 //! changing the card's explicit column status.
 
-import { useMemo, useState, type DragEvent } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+} from "react";
 
 import {
   CodeSessionIcon,
@@ -35,8 +41,14 @@ type EditorMode =
 export function BoardView({
   cards,
   threads = [],
+  deletedThreadIds,
+  resolvingThreadIds,
   pullRequests = [],
+  pullsLoading = false,
   loading = false,
+  unavailable = false,
+  unavailableMessage = null,
+  onReconnect,
   error = null,
   onCreate,
   onUpdate,
@@ -47,18 +59,28 @@ export function BoardView({
 }: {
   cards: readonly BoardCard[];
   threads?: readonly ThreadSummary[];
+  /** Linked thread IDs confirmed deleted or missing on the host. */
+  deletedThreadIds?: ReadonlySet<string>;
+  /** Linked thread IDs currently being queried from the host. */
+  resolvingThreadIds?: ReadonlySet<string>;
   pullRequests?: readonly PullRequest[];
+  /** True while the host's PR list is still loading for the first time. */
+  pullsLoading?: boolean;
   loading?: boolean;
+  /** True on desktop builds before SQLite host storage is ready. */
+  unavailable?: boolean;
+  unavailableMessage?: string | null;
+  onReconnect?: () => void;
   error?: string | null;
   onCreate: (draft: BoardCardDraft) => Promise<unknown>;
   onUpdate: (
     cardId: string,
     patch: Partial<BoardCardDraft>,
   ) => Promise<unknown>;
-  onMove: (cardId: string, status: BoardStatus) => Promise<void>;
+  onMove: (cardId: string, status: BoardStatus) => Promise<boolean | void>;
   onDelete: (cardId: string) => Promise<void>;
   onOpenThread: (threadId: string) => void;
-  onOpenPullRequests: () => void;
+  onOpenPullRequests: (prId?: string) => void;
 }) {
   const [query, setQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
@@ -66,6 +88,30 @@ export function BoardView({
   const [editor, setEditor] = useState<EditorMode>({ open: false });
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropColumn, setDropColumn] = useState<BoardStatus | null>(null);
+
+  const selectRefs = useRef(new Map<string, HTMLSelectElement>());
+  const pendingFocusRef = useRef<{
+    cardId: string;
+    targetStatus: BoardStatus;
+  } | null>(null);
+
+  // Restore focus to a moved card's status select after React mounts it in the
+  // destination column, and scroll the moved card into view across the
+  // horizontally scrolling board (including at 900x600 minimum viewport).
+  useLayoutEffect(() => {
+    const pending = pendingFocusRef.current;
+    if (!pending) return;
+    const moved = cards.find((card) => card.id === pending.cardId);
+    if (!moved || moved.status !== pending.targetStatus) return;
+    pendingFocusRef.current = null;
+    const selectEl = selectRefs.current.get(pending.cardId);
+    if (!selectEl) return;
+    selectEl.focus({ preventScroll: true });
+    const cardEl = selectEl.closest(".board-card") ?? selectEl;
+    if (typeof cardEl.scrollIntoView === "function") {
+      cardEl.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }, [cards]);
 
   const availableCategories = useMemo(() => {
     const known = new Set<string>(BOARD_CATEGORIES);
@@ -113,18 +159,21 @@ export function BoardView({
   }, [filteredCards]);
 
   function handleDragStart(event: DragEvent<HTMLElement>, cardId: string) {
+    if (unavailable) return;
     setDraggingId(cardId);
     event.dataTransfer.setData("text/plain", cardId);
     event.dataTransfer.effectAllowed = "move";
   }
 
   function handleDragOver(event: DragEvent<HTMLElement>, status: BoardStatus) {
+    if (unavailable) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = "move";
     if (dropColumn !== status) setDropColumn(status);
   }
 
   function handleDrop(event: DragEvent<HTMLElement>, status: BoardStatus) {
+    if (unavailable) return;
     event.preventDefault();
     const cardId = draggingId ?? event.dataTransfer.getData("text/plain");
     setDraggingId(null);
@@ -138,6 +187,19 @@ export function BoardView({
   function handleDragEnd() {
     setDraggingId(null);
     setDropColumn(null);
+  }
+
+  function handleStatusMove(card: BoardCard, nextStatus: BoardStatus) {
+    if (unavailable || nextStatus === card.status) return;
+    pendingFocusRef.current = { cardId: card.id, targetStatus: nextStatus };
+    void Promise.resolve(onMove(card.id, nextStatus)).then(
+      (ok) => {
+        if (ok === false) pendingFocusRef.current = null;
+      },
+      () => {
+        pendingFocusRef.current = null;
+      },
+    );
   }
 
   const openCount = cards.filter((card) => card.status !== "done").length;
@@ -160,6 +222,7 @@ export function BoardView({
             <button
               type="button"
               className="btn primary board-new-btn"
+              disabled={unavailable}
               onClick={() =>
                 setEditor({
                   open: true,
@@ -182,6 +245,7 @@ export function BoardView({
               value={query}
               placeholder="Filter cards…"
               aria-label="Filter board cards"
+              disabled={unavailable}
               onChange={(event) => setQuery(event.target.value)}
             />
           </div>
@@ -195,6 +259,7 @@ export function BoardView({
               type="button"
               className="board-filter-pill"
               aria-pressed={categoryFilter === "all"}
+              disabled={unavailable}
               onClick={() => setCategoryFilter("all")}
             >
               All
@@ -205,6 +270,7 @@ export function BoardView({
                 type="button"
                 className="board-filter-pill"
                 aria-pressed={categoryFilter === cat}
+                disabled={unavailable}
                 onClick={() => setCategoryFilter(cat)}
               >
                 {cat}
@@ -217,6 +283,7 @@ export function BoardView({
             <select
               aria-label="Filter by priority"
               value={priorityFilter}
+              disabled={unavailable}
               onChange={(event) => setPriorityFilter(event.target.value)}
             >
               <option value="all">All priorities</option>
@@ -236,7 +303,20 @@ export function BoardView({
         )}
       </div>
 
-      {loading && cards.length === 0 ? (
+      {unavailable ? (
+        <div className="board-unavailable" role="status">
+          <strong>Host storage unavailable</strong>
+          <p>
+            {unavailableMessage ??
+              "Connecting to the host database. Cards cannot be created or edited until durable storage is ready."}
+          </p>
+          {onReconnect && (
+            <button type="button" className="btn primary" onClick={onReconnect}>
+              Reconnect
+            </button>
+          )}
+        </div>
+      ) : loading && cards.length === 0 ? (
         <div className="board-loading">Loading board…</div>
       ) : (
         <div className="board-columns-scroll">
@@ -269,6 +349,7 @@ export function BoardView({
                       className="board-col-add"
                       aria-label={`Add card to ${col.label}`}
                       title={`Add card to ${col.label}`}
+                      disabled={unavailable}
                       onClick={() =>
                         setEditor({
                           open: true,
@@ -289,9 +370,25 @@ export function BoardView({
                         const linkedThread = card.linkedThreadId
                           ? threadById.get(card.linkedThreadId)
                           : undefined;
+                        const threadResolving = Boolean(
+                          card.linkedThreadId &&
+                          resolvingThreadIds?.has(card.linkedThreadId),
+                        );
+                        const threadUnavailable = Boolean(
+                          card.linkedThreadId &&
+                          !linkedThread &&
+                          !threadResolving &&
+                          (deletedThreadIds === undefined ||
+                            deletedThreadIds.has(card.linkedThreadId)),
+                        );
                         const linkedPr = card.linkedPrId
                           ? prById.get(card.linkedPrId)
                           : undefined;
+                        const prUnavailable = Boolean(
+                          (card.linkedPrId || card.linkedPrLabel) &&
+                          !linkedPr &&
+                          !pullsLoading,
+                        );
                         const tStatus = linkedThread
                           ? threadStatus(linkedThread)
                           : null;
@@ -305,7 +402,7 @@ export function BoardView({
                                 ? "board-card is-dragging"
                                 : "board-card"
                             }
-                            draggable
+                            draggable={!unavailable}
                             onDragStart={(event) =>
                               handleDragStart(event, card.id)
                             }
@@ -323,12 +420,20 @@ export function BoardView({
                                 {card.category}
                               </span>
                               <select
+                                ref={(node) => {
+                                  if (node) {
+                                    selectRefs.current.set(card.id, node);
+                                  } else {
+                                    selectRefs.current.delete(card.id);
+                                  }
+                                }}
                                 className="board-card-move"
                                 aria-label={`Status for ${card.title}`}
                                 value={card.status}
+                                disabled={unavailable}
                                 onChange={(event) => {
-                                  void onMove(
-                                    card.id,
+                                  handleStatusMove(
+                                    card,
                                     event.target.value as BoardStatus,
                                   );
                                 }}
@@ -344,6 +449,7 @@ export function BoardView({
                             <button
                               type="button"
                               className="board-card-title"
+                              disabled={unavailable}
                               onClick={() =>
                                 setEditor({ open: true, mode: "edit", card })
                               }
@@ -361,57 +467,133 @@ export function BoardView({
                               card.linkedPrId ||
                               card.linkedPrLabel) && (
                               <div className="board-card-links">
-                                {card.linkedThreadId && (
-                                  <button
-                                    type="button"
-                                    className="board-link-chip"
-                                    onClick={() =>
-                                      onOpenThread(card.linkedThreadId!)
-                                    }
-                                    title="Open linked session"
-                                  >
-                                    <CodeSessionIcon />
-                                    <span className="board-link-text">
-                                      {linkedThread?.title ??
-                                        card.linkedThreadId}
-                                    </span>
-                                    {tStatus && (
-                                      <span
-                                        className={`board-live-pill tone-${tStatus.tone}`}
-                                      >
-                                        {tStatus.label}
+                                {card.linkedThreadId &&
+                                  (linkedThread ? (
+                                    <button
+                                      type="button"
+                                      className="board-link-chip"
+                                      onClick={() =>
+                                        onOpenThread(card.linkedThreadId!)
+                                      }
+                                      title="Open linked session"
+                                    >
+                                      <CodeSessionIcon />
+                                      <span className="board-link-text">
+                                        {linkedThread.title}
                                       </span>
-                                    )}
-                                  </button>
-                                )}
+                                      {tStatus && (
+                                        <span
+                                          className={`board-live-pill tone-${tStatus.tone}`}
+                                        >
+                                          {tStatus.label}
+                                        </span>
+                                      )}
+                                    </button>
+                                  ) : threadResolving ? (
+                                    <div className="board-link-chip is-unavailable">
+                                      <CodeSessionIcon />
+                                      <span className="board-link-text">
+                                        {card.linkedThreadId}
+                                      </span>
+                                      <span className="board-live-pill tone-quiet">
+                                        Checking…
+                                      </span>
+                                    </div>
+                                  ) : threadUnavailable ? (
+                                    <div
+                                      className="board-link-chip is-unavailable"
+                                      title="Linked session was deleted"
+                                    >
+                                      <CodeSessionIcon />
+                                      <span className="board-link-text">
+                                        {card.linkedThreadId}
+                                      </span>
+                                      <span className="board-live-pill tone-quiet">
+                                        Session deleted
+                                      </span>
+                                      {!unavailable && (
+                                        <button
+                                          type="button"
+                                          className="board-link-clear"
+                                          aria-label={`Clear deleted session link on ${card.title}`}
+                                          onClick={() => {
+                                            void onUpdate(card.id, {
+                                              linkedThreadId: null,
+                                            });
+                                          }}
+                                        >
+                                          Clear
+                                        </button>
+                                      )}
+                                    </div>
+                                  ) : null)}
 
-                                {(card.linkedPrId || card.linkedPrLabel) && (
-                                  <button
-                                    type="button"
-                                    className="board-link-chip"
-                                    onClick={onOpenPullRequests}
-                                    title="View linked pull request"
-                                  >
-                                    {linkedPr?.status === "merged" ? (
-                                      <PullRequestMergedIcon />
-                                    ) : (
-                                      <PullRequestIcon />
-                                    )}
-                                    <span className="board-link-text">
-                                      {linkedPr
-                                        ? `${linkedPr.repo}#${linkedPr.number}`
-                                        : (card.linkedPrLabel ??
-                                          card.linkedPrId)}
-                                    </span>
-                                    {pTag && (
-                                      <span
-                                        className={`board-live-pill pr-${pTag.tone}`}
-                                      >
-                                        {pTag.label}
+                                {(card.linkedPrId || card.linkedPrLabel) &&
+                                  (linkedPr ? (
+                                    <button
+                                      type="button"
+                                      className="board-link-chip"
+                                      onClick={() =>
+                                        onOpenPullRequests(linkedPr.id)
+                                      }
+                                      title={`Open ${linkedPr.repo}#${linkedPr.number}`}
+                                    >
+                                      {linkedPr.status === "merged" ? (
+                                        <PullRequestMergedIcon />
+                                      ) : (
+                                        <PullRequestIcon />
+                                      )}
+                                      <span className="board-link-text">
+                                        {linkedPr.repo}#{linkedPr.number}
                                       </span>
-                                    )}
-                                  </button>
-                                )}
+                                      {pTag && (
+                                        <span
+                                          className={`board-live-pill pr-${pTag.tone}`}
+                                        >
+                                          {pTag.label}
+                                        </span>
+                                      )}
+                                    </button>
+                                  ) : pullsLoading ? (
+                                    <div className="board-link-chip is-unavailable">
+                                      <PullRequestIcon />
+                                      <span className="board-link-text">
+                                        {card.linkedPrLabel ?? card.linkedPrId}
+                                      </span>
+                                      <span className="board-live-pill tone-quiet">
+                                        Checking…
+                                      </span>
+                                    </div>
+                                  ) : prUnavailable ? (
+                                    <div
+                                      className="board-link-chip is-unavailable"
+                                      title="Linked pull request is unavailable"
+                                    >
+                                      <PullRequestIcon />
+                                      <span className="board-link-text">
+                                        {card.linkedPrLabel ?? card.linkedPrId}
+                                      </span>
+                                      <span className="board-live-pill tone-quiet">
+                                        PR unavailable
+                                      </span>
+                                      {!unavailable && (
+                                        <button
+                                          type="button"
+                                          className="board-link-clear"
+                                          aria-label={`Clear unavailable PR link on ${card.title}`}
+                                          onClick={() => {
+                                            void onUpdate(card.id, {
+                                              linkedPrId: null,
+                                              linkedPrLabel: null,
+                                              linkedPrUrl: null,
+                                            });
+                                          }}
+                                        >
+                                          Clear
+                                        </button>
+                                      )}
+                                    </div>
+                                  ) : null)}
                               </div>
                             )}
                           </article>
@@ -426,7 +608,7 @@ export function BoardView({
         </div>
       )}
 
-      {editor.open && (
+      {editor.open && !unavailable && (
         <BoardCardModal
           mode={editor.mode}
           initialStatus={
@@ -639,7 +821,7 @@ function BoardCardModal({
             </option>
           ))}
           {linkedThreadId && !threads.some((t) => t.id === linkedThreadId) && (
-            <option value={linkedThreadId}>{linkedThreadId}</option>
+            <option value={linkedThreadId}>{linkedThreadId} (deleted)</option>
           )}
         </select>
 
@@ -657,7 +839,7 @@ function BoardCardModal({
           ))}
           {linkedPrId && !pullRequests.some((p) => p.id === linkedPrId) && (
             <option value={linkedPrId}>
-              {card?.linkedPrLabel ?? linkedPrId}
+              {card?.linkedPrLabel ?? linkedPrId} (unavailable)
             </option>
           )}
         </select>

@@ -63,6 +63,12 @@ export interface MobileCard {
   at: string;
   /** ISO-8601 when marked read; absent while unread. */
   readAt?: string;
+  /** Associated run id when backed by a run (e.g., a schedule fire). */
+  runId?: string;
+  /** Structured payload from `inbox_events` (schedule fire / PR metadata). */
+  payload?: Record<string, unknown>;
+  /** Underlying `inbox_events` IDs collapsed into this live ask card. */
+  backingEventIds?: string[];
   /** Whose thread this is, when it is a bot's. The desktop Inbox resolves it
       against the crew roster to draw that bot's face; absent means a code
       thread, which wears the code mark. */
@@ -217,6 +223,8 @@ function eventCard(event: InboxEventView): MobileCard {
     section: NEEDS_YOU_KINDS.includes(kind) ? "needs" : "done",
     at: event.createdAt,
     readAt: event.readAt,
+    runId: event.runId,
+    payload: record(event.payload) ?? undefined,
     botId: event.botId,
   };
 }
@@ -265,7 +273,12 @@ export function projectInbox(
       .filter((view) => view.ask === "question" || view.ask === "plan")
       .map((view) => interactionCard(view, titles.get(view.threadId))),
   ];
-  const askedThreads = new Set(asks.map((card) => card.threadId));
+  const asksByThread = new Map<string, MobileCard[]>();
+  for (const ask of asks) {
+    const list = asksByThread.get(ask.threadId);
+    if (list) list.push(ask);
+    else asksByThread.set(ask.threadId, [ask]);
+  }
 
   const needs = [...asks];
   const done: MobileCard[] = [];
@@ -274,7 +287,15 @@ export function projectInbox(
     const card = eventCard(event);
     if (card.section === "needs") {
       // The thread's question is already on screen as something answerable.
-      if (askedThreads.has(card.threadId)) continue;
+      // Attach the collapsed inbox_event id so marking the ask read also marks
+      // the backing event row read on the host.
+      const threadAsks = asksByThread.get(card.threadId);
+      if (threadAsks && threadAsks.length > 0) {
+        for (const ask of threadAsks) {
+          ask.backingEventIds = [...(ask.backingEventIds ?? []), card.id];
+        }
+        continue;
+      }
       needs.push(card);
     } else {
       done.push(card);

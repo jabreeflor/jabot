@@ -458,6 +458,54 @@
   color: var(--ink);
 }
 
+.board-link-chip.is-unavailable {
+  cursor: default;
+  border-style: dashed;
+  opacity: 0.82;
+}
+
+.board-link-chip.is-unavailable:hover {
+  border-color: var(--edge);
+  color: var(--dim);
+}
+
+.board-link-clear {
+  flex: none;
+  border: none;
+  background: transparent;
+  color: var(--dim);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.board-link-clear:hover {
+  background: var(--raise);
+  color: var(--ink);
+}
+
+.board-unavailable {
+  margin: var(--sp-6) auto;
+  max-width: 440px;
+  padding: var(--sp-5);
+  border-radius: var(--r-card);
+  border: 1px solid var(--edge);
+  background: var(--side);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-3);
+  text-align: center;
+  color: var(--dim);
+}
+
+.board-unavailable strong {
+  color: var(--ink);
+  font-size: var(--fs-body);
+}
+
 .board-link-chip svg {
   width: 13px;
   height: 13px;

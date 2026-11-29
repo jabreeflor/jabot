@@ -78,7 +78,12 @@ import {
   type OnboardingProfile,
 } from "./onboarding/state";
 import { useCrew, useHarnessCatalog } from "./views/crew";
-import { useBoard, type BoardState } from "./views/board";
+import {
+  useBoard,
+  useBoardLinkedThreads,
+  type BoardLinkedThreads,
+  type BoardState,
+} from "./views/board";
 import { usePullRequests, type PullRequests } from "./views/pulls";
 import { useGithubAuth, type GithubAuth } from "./views/github";
 import {
@@ -96,7 +101,12 @@ import { UpdateBanner } from "./components/UpdateBanner";
 import { ChatView, LiveChatView } from "./views/ChatView";
 import { asBotColor, blankBotDraft, isUnformedBot } from "./views/shape-bot";
 import { BoardView } from "./views/BoardView";
-import { InboxView, countActionRequired } from "./views/InboxView";
+import { InboxView } from "./views/InboxView";
+import {
+  buildNotificationFeed,
+  collectUnreadTargetIds,
+  summarizeNotificationFeed,
+} from "./views/notifications";
 import { PullRequestsView } from "./views/PullRequestsView";
 import { SchedulesView } from "./views/SchedulesView";
 import { LiveThreadView, ThreadView } from "./views/ThreadView";
@@ -107,7 +117,6 @@ import {
   hostedByApp,
   initialMockState,
   mockHostReducer,
-  needsYouCount,
   nextBotId,
   nextThreadId,
   noticeThreadId,
@@ -221,6 +230,14 @@ function AppShell({
   });
   const [scheduleError, setScheduleError] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(loadSidebarOpen);
+  const [previewReadIds, setPreviewReadIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [boardLinksEpoch, setBoardLinksEpoch] = useState(0);
+  const bumpBoardLinks = useCallback(
+    () => setBoardLinksEpoch((n) => n + 1),
+    [],
+  );
   const { client, hello, hostError, connecting, reconnectEpoch } = hostSession;
   // Whether the fixtures may stand in for a host answer that has not arrived.
   // Only where no host exists to ask — see `hostedByApp`. Read once: the
@@ -267,8 +284,10 @@ function AppShell({
   // The PR board's rows, and the badge counted off them. `null` is "not asked
   // yet", so before this the badge was always the fixture's count, even with a
   // host answering — the sidebar said "4 open" over a board that said none.
-  const pullRequests =
-    pulls.pullRequests ?? (fixtures ? state.pullRequests : []);
+  const pullRequests = useMemo(
+    () => pulls.pullRequests ?? (fixtures ? state.pullRequests : []),
+    [pulls.pullRequests, fixtures, state.pullRequests],
+  );
   const openPrs = pulls.pullRequests
     ? pulls.pullRequests.filter((pr) => pr.status === "open").length
     : fixtures
@@ -408,6 +427,7 @@ function AppShell({
         // The row is out of the sidebar; do not leave the main pane pointed at
         // a thread the user just sent away. A refused fold keeps them there.
         if (!folded) return;
+        bumpBoardLinks();
         setSelection((current) =>
           current.view === "thread" && current.threadId === threadId
             ? { view: "inbox" }
@@ -435,6 +455,7 @@ function AppShell({
       }
       void archive(threadId).then((archived) => {
         if (!archived) return;
+        bumpBoardLinks();
         setSelection((current) =>
           current.view === "thread" && current.threadId === threadId
             ? { view: "inbox" }
@@ -454,6 +475,7 @@ function AppShell({
       }
       void remove(threadId).then((deleted) => {
         if (!deleted) return;
+        bumpBoardLinks();
         setSelection((current) =>
           current.view === "thread" && current.threadId === threadId
             ? { view: "inbox" }
@@ -756,6 +778,7 @@ function AppShell({
     reloadGithub();
     reloadPulls();
     reloadDevices();
+    bumpBoardLinks();
   }, [
     reconnectEpoch,
     reloadFolders,
@@ -766,6 +789,7 @@ function AppShell({
     reloadGithub,
     reloadPulls,
     reloadDevices,
+    bumpBoardLinks,
   ]);
   const editingDraft =
     editor.open && editor.draftId
@@ -794,8 +818,85 @@ function AppShell({
       ) ?? null)
     : null;
 
-  const inboxCards = inbox.cards ?? (fixtures ? state.inbox : []);
-  const actionRequiredCount = countActionRequired(inboxCards, pullRequests);
+  const inboxCards = useMemo(
+    () => inbox.cards ?? (fixtures ? state.inbox : []),
+    [inbox.cards, fixtures, state.inbox],
+  );
+  const effectiveReadIds = client ? inbox.readIds : previewReadIds;
+  const notificationFeed = useMemo(
+    () =>
+      buildNotificationFeed({
+        cards: inboxCards,
+        schedules: schedules.schedules ?? [],
+        pullRequests,
+        readIds: effectiveReadIds,
+      }),
+    [inboxCards, schedules.schedules, pullRequests, effectiveReadIds],
+  );
+  const feedSummary = useMemo(
+    () => summarizeNotificationFeed(notificationFeed),
+    [notificationFeed],
+  );
+  const linkableThreads = useMemo(
+    () =>
+      hostThreads.length > 0 ? hostThreads : fixtures ? state.threads : [],
+    [hostThreads, fixtures, state.threads],
+  );
+  const boardLinks = useBoardLinkedThreads(
+    client,
+    board.cards,
+    linkableThreads,
+    boardLinksEpoch,
+  );
+  const boardUnavailableMessage = connecting
+    ? "Connecting to host storage. Cards cannot be created or edited until SQLite is ready."
+    : hostError
+      ? `Host unavailable (${hostError}). Cards cannot be saved until the host reconnects.`
+      : "Waiting for host storage before accepting board changes.";
+
+  const markNotificationRead = useCallback(
+    async (
+      notificationId: string,
+      targetIds?: readonly string[],
+    ): Promise<boolean> => {
+      const ids =
+        targetIds && targetIds.length > 0 ? targetIds : [notificationId];
+      if (client) {
+        return inbox.markRead(ids);
+      }
+      setPreviewReadIds((prev) => {
+        const next = new Set(prev);
+        next.add(notificationId);
+        for (const id of ids) next.add(id);
+        return next;
+      });
+      return true;
+    },
+    [client, inbox],
+  );
+
+  const markAllNotificationsRead = useCallback(
+    async (targetIds?: readonly string[]): Promise<boolean> => {
+      const ids =
+        targetIds && targetIds.length > 0
+          ? targetIds
+          : collectUnreadTargetIds(notificationFeed);
+      if (client) {
+        return inbox.markAllRead(ids);
+      }
+      setPreviewReadIds((prev) => {
+        const next = new Set(prev);
+        for (const item of notificationFeed) {
+          if (!item.sleeping) next.add(item.id);
+        }
+        for (const id of ids) next.add(id);
+        return next;
+      });
+      return true;
+    },
+    [client, inbox, notificationFeed],
+  );
+
   const openBoardCount = (board.cards ?? []).filter(
     (card) => card.status !== "done",
   ).length;
@@ -817,12 +918,10 @@ function AppShell({
         selection={selection}
         open={sidebarOpen}
         onToggle={toggleSidebar}
-        // The host's own count, not a second classification of the rows this
-        // renderer happens to be holding: `count_unread_inbox` is the badge
-        // `resurface.md` specifies, and it is the number the phone already
-        // draws. Two devices disagreeing about one host would be two products.
-        inboxCount={inbox.unread ?? (fixtures ? needsYouCount(state) : 0)}
-        actionRequiredCount={actionRequiredCount}
+        // Derived from the exact same unified notification feed that
+        // Notification Center displays (JAB-012) so badge and list never drift.
+        inboxCount={feedSummary.unreadTotal}
+        actionRequiredCount={feedSummary.actionRequiredTotal}
         boardCount={openBoardCount}
         openPrCount={openPrs}
         userName={profile.userName}
@@ -918,7 +1017,19 @@ function AppShell({
             state={state}
             fixtures={fixtures}
             inbox={inbox}
+            notificationReadIds={effectiveReadIds}
+            onMarkNotificationRead={markNotificationRead}
+            onMarkAllNotificationsRead={markAllNotificationsRead}
             board={board}
+            boardLinks={boardLinks}
+            boardUnavailableMessage={boardUnavailableMessage}
+            onReconnect={
+              hostError
+                ? () => {
+                    void hostSession.reconnect();
+                  }
+                : undefined
+            }
             schedules={schedules}
             settings={settings}
             devices={devices}
@@ -1081,7 +1192,13 @@ function MainView({
   state,
   fixtures,
   inbox,
+  notificationReadIds,
+  onMarkNotificationRead,
+  onMarkAllNotificationsRead,
   board,
+  boardLinks,
+  boardUnavailableMessage,
+  onReconnect,
   schedules,
   settings,
   devices,
@@ -1120,8 +1237,21 @@ function MainView({
   fixtures: boolean;
   /** The Inbox, host-owned from the first answer (#22). */
   inbox: HostInbox;
+  /** Unified persisted read notification IDs (JAB-012). */
+  notificationReadIds: ReadonlySet<string>;
+  onMarkNotificationRead: (
+    notificationId: string,
+    targetIds?: readonly string[],
+  ) => Promise<boolean>;
+  onMarkAllNotificationsRead: (
+    targetIds?: readonly string[],
+  ) => Promise<boolean>;
   /** In-app Kanban Board (JAB-015). */
   board: BoardState;
+  /** Board linked sessions resolved across active, folded, archived & deleted states. */
+  boardLinks: BoardLinkedThreads;
+  boardUnavailableMessage: string | null;
+  onReconnect?: () => void;
   /** Recurring jobs, host-owned from the first answer (#25). */
   schedules: Schedules;
   /** App-wide preferences (#26) and paired devices (#19, #29). */
@@ -1173,21 +1303,27 @@ function MainView({
       // the conversation will. This branch is unreachable.
       return null;
     case "board": {
-      const linkableThreads =
-        hostThreads.length > 0 ? hostThreads : fixtures ? state.threads : [];
       return (
         <BoardView
           cards={board.cards ?? []}
-          threads={linkableThreads}
+          threads={boardLinks.threads}
+          deletedThreadIds={boardLinks.deletedThreadIds}
+          resolvingThreadIds={boardLinks.resolvingThreadIds}
           pullRequests={pullRequests}
+          pullsLoading={!!client && pulls.pullRequests === null && !pulls.error}
           loading={board.loading && board.cards === null}
+          unavailable={board.unavailable}
+          unavailableMessage={boardUnavailableMessage}
+          onReconnect={onReconnect}
           error={board.error}
           onCreate={board.create}
           onUpdate={board.update}
           onMove={board.move}
           onDelete={board.remove}
           onOpenThread={(threadId) => onSelect({ view: "thread", threadId })}
-          onOpenPullRequests={() => onSelect({ view: "prs" })}
+          onOpenPullRequests={(prId) =>
+            onSelect(prId ? { view: "prs", prId } : { view: "prs" })
+          }
         />
       );
     }
@@ -1200,18 +1336,18 @@ function MainView({
           cards={inbox.cards ?? (fixtures ? state.inbox : [])}
           schedules={schedules.schedules ?? []}
           pullRequests={pullRequests}
+          readIds={notificationReadIds}
           error={inbox.error}
           loading={inbox.loading && inbox.cards === null}
           onOpenThread={onOpenInboxThread}
           onOpenSchedules={() => onSelect({ view: "schedules" })}
-          onOpenPullRequests={() => onSelect({ view: "prs" })}
+          onOpenPullRequests={(prId) =>
+            onSelect(prId ? { view: "prs", prId } : { view: "prs" })
+          }
+          onRefreshSchedules={schedules.reload}
           onAction={onInboxAction}
-          onMarkRead={(cardId) => {
-            void inbox.markRead(cardId);
-          }}
-          onMarkAllRead={() => {
-            void inbox.markAllRead();
-          }}
+          onMarkRead={onMarkNotificationRead}
+          onMarkAllRead={onMarkAllNotificationsRead}
           notify={inbox.notify}
         />
       );
@@ -1261,6 +1397,8 @@ function MainView({
           client={client}
           // Fixtures are only for previews without a host; a live host starts empty.
           pullRequests={pullRequests}
+          initialPrId={selection.prId ?? null}
+          onClearInitialPr={() => onSelect({ view: "prs" })}
           loading={!!client && pulls.pullRequests === null && !pulls.error}
           unavailable={pulls.unavailable}
           error={pulls.error}

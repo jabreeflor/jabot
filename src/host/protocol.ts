@@ -793,6 +793,8 @@ export interface InboxListResult {
   events: InboxEventView[];
   sleeping: SleepingThreadView[];
   unread: number;
+  /** Stable IDs of non-`inbox_events` notifications persisted as read (JAB-012). */
+  readIds?: string[];
 }
 
 /** Which tier of the catalog a card came from (#13): compiled-in card,
@@ -1995,6 +1997,8 @@ export interface PrMineResult {
 /** Mark one Inbox notification or all unread notifications read (JAB-012). */
 export interface InboxMarkReadParams {
   eventId?: string;
+  notificationId?: string;
+  notificationIds?: string[];
   all?: boolean;
 }
 

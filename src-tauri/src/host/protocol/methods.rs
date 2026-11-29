@@ -1171,6 +1171,10 @@ pub struct InboxListResult {
     pub events: Vec<InboxEventView>,
     pub sleeping: Vec<SleepingThreadView>,
     pub unread: i64,
+    /// Stable IDs of non-`inbox_events` notifications (e.g. schedule fires, PR
+    /// rows, pending asks) persisted as read (JAB-012).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -3420,6 +3424,10 @@ pub struct PrMineResult {
 pub struct InboxMarkReadParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notification_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notification_ids: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub all: Option<bool>,
 }

@@ -277,6 +277,223 @@ describe("InboxView (Bell Notification Center)", () => {
       .closest("button");
     expect(within(row!).getByText(/^\d/)).toBeInTheDocument();
   });
+
+  it("deduplicates a completed schedule fire instead of rendering it twice and avoids keyword misclassification", async () => {
+    const cards: InboxCard[] = [
+      {
+        id: "ev-sched-1",
+        threadId: "t-digest",
+        runId: "run-sched-1",
+        kind: "done",
+        title: "Morning triage digest finished",
+        summary: "finished",
+        createdAt: at(10),
+        payload: {
+          source: "schedule",
+          scheduleId: "sched-1",
+          fireId: "fire-1",
+        },
+        source: { type: "bot", name: "Chief", color: "b-teal" },
+      },
+      {
+        id: "ev-chat-copy",
+        threadId: "t-chat",
+        kind: "done",
+        title: "Fix nightly cron digest copy in docs",
+        summary: "Updated schedule wording in README",
+        createdAt: at(20),
+        source: { type: "code" },
+      },
+    ];
+    const schedules: ScheduleView[] = [
+      {
+        ...SCHEDULES[0],
+        recentFires: [
+          {
+            ...SCHEDULES[0].recentFires[0],
+            runId: "run-sched-1",
+          },
+        ],
+      },
+    ];
+
+    renderInbox({ cards, schedules });
+
+    // One completed schedule fire renders ONCE, not twice.
+    expect(screen.getAllByText(/Morning triage digest/)).toHaveLength(1);
+
+    // Keyword-rich chat copy is NOT misclassified into Schedules.
+    await userEvent.click(screen.getByRole("tab", { name: /^Schedules/ }));
+    expect(
+      screen.getByText("Morning triage digest finished"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("Fix nightly cron digest copy in docs"),
+    ).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("tab", { name: /^Chats/ }));
+    expect(
+      screen.getByText("Fix nightly cron digest copy in docs"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("Morning triage digest finished"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("groups PR events by PR identity without suppressing other PRs on the same thread, and classifies checks_failed & changes_requested", async () => {
+    const cards: InboxCard[] = [
+      {
+        id: "ev-pr-opened",
+        threadId: "shared-thread",
+        kind: "pr",
+        title: "PR #10 opened",
+        summary: "jabot-app · Historical PR",
+        createdAt: at(60),
+        readAt: at(55),
+        payload: {
+          event: "opened",
+          prId: "pr-10",
+          repo: "jabot-app",
+          number: 10,
+        },
+        source: { type: "code" },
+      },
+      {
+        id: "ev-pr-changes",
+        threadId: "other-thread",
+        kind: "pr",
+        title: "PR #12 · changes requested",
+        summary: "jabot-app · Tighten auth rules",
+        createdAt: at(12),
+        payload: {
+          event: "changes_requested",
+          prId: "pr-12",
+          repo: "jabot-app",
+          number: 12,
+        },
+        source: { type: "code" },
+      },
+      {
+        id: "ev-pr-failed",
+        threadId: "other-thread-2",
+        kind: "pr",
+        title: "PR #13 · checks failed",
+        summary: "jabot-app · unit tests failed",
+        createdAt: at(8),
+        payload: {
+          event: "checks_failed",
+          prId: "pr-13",
+          repo: "jabot-app",
+          number: 13,
+        },
+        source: { type: "code" },
+      },
+    ];
+    const prs: PullRequest[] = [
+      {
+        id: "pr-11",
+        threadId: "shared-thread",
+        provider: "github",
+        repo: "jabot-app",
+        number: 11,
+        url: "https://example.invalid/11",
+        title: "Second PR on the same thread",
+        status: "open",
+        checkState: "passing",
+        reviewState: "review_required",
+        updatedAt: at(5),
+        additions: 10,
+        deletions: 2,
+      },
+    ];
+
+    const props = renderInbox({ cards, pullRequests: prs });
+
+    // PR #11 on the same thread as historical PR #10 is NOT suppressed.
+    expect(
+      screen.getByText(/jabot-app#11 · Second PR on the same thread/),
+    ).toBeInTheDocument();
+
+    // Action required includes BOTH checks_failed (#13) and changes_requested (#12).
+    await userEvent.click(
+      screen.getByRole("tab", { name: /^Action required/ }),
+    );
+    expect(screen.getByText("PR #12 · changes requested")).toBeInTheDocument();
+    expect(screen.getByText("PR #13 · checks failed")).toBeInTheDocument();
+    expect(screen.queryByText("PR #10 opened")).not.toBeInTheDocument();
+
+    // Failures includes checks_failed (#13) but NOT changes_requested (#12).
+    await userEvent.click(screen.getByRole("tab", { name: /^Failures/ }));
+    expect(screen.getByText("PR #13 · checks failed")).toBeInTheDocument();
+    expect(
+      screen.queryByText("PR #12 · changes requested"),
+    ).not.toBeInTheDocument();
+
+    // Clicking a PR notification targets that specific PR ID (action-required
+    // pr-13 sits first, followed by unread pr-11).
+    await userEvent.click(screen.getByRole("tab", { name: /^Pull requests/ }));
+    const actionPrs = screen.getByRole("region", {
+      name: "Action required notifications",
+    });
+    await userEvent.click(
+      within(actionPrs).getAllByRole("button", {
+        name: "View pull requests",
+      })[0],
+    );
+    expect(props.onOpenPullRequests).toHaveBeenCalledWith("pr-13");
+
+    const unreadPrs = screen.getByRole("region", { name: "Unread updates" });
+    await userEvent.click(
+      within(unreadPrs).getByRole("button", { name: "View pull requests" }),
+    );
+    expect(props.onOpenPullRequests).toHaveBeenCalledWith("pr-11");
+  });
+
+  it("reconciles failed mark-read writes and keeps unresolved action state independent", async () => {
+    const onMarkRead = vi
+      .fn<() => Promise<boolean>>()
+      .mockRejectedValueOnce(new Error("write failed"))
+      .mockResolvedValueOnce(true);
+
+    renderInbox({ onMarkRead });
+
+    // First attempt fails -> item stays unread and alert is shown.
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: 'Mark "Inbox Manager needs a call" read',
+      }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("write failed");
+    expect(
+      screen.getByRole("button", {
+        name: 'Mark "Inbox Manager needs a call" read',
+      }),
+    ).toBeInTheDocument();
+
+    // Second attempt succeeds -> marked read, yet stays pinned in Action required!
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: 'Mark "Inbox Manager needs a call" read',
+      }),
+    );
+    const actionSection = screen.getByRole("region", {
+      name: "Action required notifications",
+    });
+    expect(
+      within(actionSection).getByText("Inbox Manager needs a call"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", {
+        name: 'Mark "Inbox Manager needs a call" read',
+      }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("refreshes schedule activity on mount while Notifications is open", () => {
+    const onRefreshSchedules = vi.fn();
+    renderInbox({ schedules: SCHEDULES, onRefreshSchedules });
+    expect(onRefreshSchedules).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("InboxView, notification permission", () => {

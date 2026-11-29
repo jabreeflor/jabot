@@ -44,6 +44,8 @@ export const PREFETCH_TOP_ROWS = 3;
 
 export function PullRequestsView({
   pullRequests,
+  initialPrId = null,
+  onClearInitialPr,
   loading = false,
   client,
   now,
@@ -57,6 +59,10 @@ export function PullRequestsView({
 }: {
   client?: HostClient | null;
   pullRequests: readonly PullRequest[];
+  /** Open this specific PR workspace directly (e.g. from a Board or Notification link). */
+  initialPrId?: string | null;
+  /** Cleared when navigating back from a deep-linked PR workspace to the list. */
+  onClearInitialPr?: () => void;
   /** The host has not answered yet. Drawn as placeholder rows, not as
       "No pull requests here", which would be a claim nobody has checked. */
   loading?: boolean;
@@ -76,12 +82,23 @@ export function PullRequestsView({
   onOpenThread: (threadId: string) => void;
   onAction?: (prId: string, actionId: string) => void;
 }) {
-  const [selected, setSelected] = useState<PullRequest | null>(null);
+  const [selected, setSelected] = useState<PullRequest | null>(() =>
+    initialPrId
+      ? (pullRequests.find((pr) => pr.id === initialPrId) ?? null)
+      : null,
+  );
   const [search, setSearch] = useState("");
   const [tab, setTab] = useState<PrTab>("open");
   const [openId, setOpenId] = useState<string | null>(
     pullRequests.find((pr) => pr.detail)?.id ?? null,
   );
+
+  // Sync deep-link target whenever `initialPrId` changes or rows finish loading.
+  useEffect(() => {
+    if (!initialPrId) return;
+    const target = pullRequests.find((pr) => pr.id === initialPrId);
+    if (target) setSelected(target);
+  }, [initialPrId, pullRequests]);
 
   const open = pullRequests.filter((pr) => pr.status === "open");
   const drafts = pullRequests.filter((pr) => pr.status === "draft");
@@ -169,6 +186,7 @@ export function PullRequestsView({
         client={client ?? null}
         onBack={(changed) => {
           setSelected(null);
+          onClearInitialPr?.();
           // Going back is instant: the board is already in memory. Only ask
           // GitHub again when this visit changed the PR (merged it, closed
           // it, reviewed it), so the row reflects it straight away.

@@ -13,11 +13,13 @@
 
 import { useCallback, useEffect, useState } from "react";
 
-import type {
-  CatchUpPolicy,
-  HostClient,
-  ScheduleFireView,
-  ScheduleView,
+import {
+  INBOX_EVENT,
+  INBOX_RESURFACE,
+  type CatchUpPolicy,
+  type HostClient,
+  type ScheduleFireView,
+  type ScheduleView,
 } from "../host";
 
 /** The four schedules a person writes without looking anything up. Anything
@@ -91,6 +93,24 @@ export function useSchedules(client: HostClient | null): Schedules {
   }, [client, generation]);
 
   const reload = useCallback(() => setGeneration((n) => n + 1), []);
+
+  // Refresh schedule runs when the host notifies about a new inbox/schedule
+  // event so Notification Center and Bell badge reflect live fires promptly.
+  useEffect(() => {
+    if (!client || typeof client.onNotification !== "function") return;
+    try {
+      return client.onNotification((notification) => {
+        if (
+          notification.method === INBOX_EVENT ||
+          notification.method === INBOX_RESURFACE
+        ) {
+          reload();
+        }
+      });
+    } catch {
+      return;
+    }
+  }, [client, reload]);
 
   const save = useCallback(
     async (scheduleId: string | null, draft: ScheduleDraft) => {

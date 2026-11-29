@@ -72,7 +72,10 @@ test.describe("browser axe @a11y @smoke", () => {
     await seedPermissionAsk(app.url);
     const opened = await openApp(browser, app);
     try {
-      await opened.page.getByRole("button", { name: /^Inbox/ }).click();
+      await opened.page.getByRole("button", { name: /^Notifications/ }).click();
+      await expect(
+        opened.page.getByRole("heading", { name: "Notifications" }),
+      ).toBeVisible();
       await expect(opened.page.getByText("Permission")).toBeVisible();
       await expectNoSeriousBrowserA11yViolations(
         opened.page,

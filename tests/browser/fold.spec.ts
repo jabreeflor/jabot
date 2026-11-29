@@ -64,10 +64,14 @@ test.describe("fold → Inbox → reopen", () => {
     openGate(gate, "end_turn");
 
     await expect(
-      page.getByRole("button", { name: /Inbox — 1 waiting/ }),
+      page.getByRole("button", { name: /Notifications — 1 waiting/ }),
     ).toBeVisible();
-    await page.getByRole("button", { name: /Inbox — 1 waiting/ }).click();
-    await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
+    await page
+      .getByRole("button", { name: /Notifications — 1 waiting/ })
+      .click();
+    await expect(
+      page.getByRole("heading", { name: "Notifications" }),
+    ).toBeVisible();
     await expect(page.getByText(/Auth migration finished/)).toBeVisible();
     await captureEvidence(page, "fold-inbox-card");
 

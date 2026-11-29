@@ -30,6 +30,20 @@ pub const PRIORITY_P3: &str = "P3";
 
 pub const VALID_PRIORITIES: &[&str] = &[PRIORITY_P1, PRIORITY_P2, PRIORITY_P3];
 
+/// Inclusive bounds for caller-supplied `sort_order` so a subsequent append
+/// (`max + 1`) can never overflow `i64`.
+pub const MIN_SORT_ORDER: i64 = 0;
+pub const MAX_SORT_ORDER: i64 = 1_000_000_000;
+
+fn validate_sort_order(order: i64) -> Result<i64, StoreError> {
+    if !(MIN_SORT_ORDER..=MAX_SORT_ORDER).contains(&order) {
+        return Err(StoreError::invalid(format!(
+            "sortOrder must be between {MIN_SORT_ORDER} and {MAX_SORT_ORDER}"
+        )));
+    }
+    Ok(order)
+}
+
 const COLUMNS: &str = "id, title, description, status, category, priority, \
      linked_thread_id, linked_pr_id, linked_pr_label, linked_pr_url, \
      sort_order, created_at, updated_at";
@@ -86,7 +100,12 @@ pub fn next_board_sort_order(conn: &Connection, status: &str) -> Result<i64, Sto
         [status],
         |row| row.get(0),
     )?;
-    Ok(max.map_or(0, |n| n + 1))
+    match max {
+        None => Ok(0),
+        Some(n) => n
+            .checked_add(1)
+            .ok_or_else(|| StoreError::invalid("board sortOrder overflow")),
+    }
 }
 
 pub fn insert_board_card(
@@ -116,7 +135,7 @@ pub fn insert_board_card(
         .filter(|s| !s.is_empty())
         .unwrap_or("Dev");
     let sort_order = match new.sort_order {
-        Some(order) => order,
+        Some(order) => validate_sort_order(order)?,
         None => next_board_sort_order(conn, status)?,
     };
     let id = Uuid::new_v4().to_string();
@@ -213,7 +232,7 @@ pub fn update_board_card(
         None => current.linked_pr_url,
     };
     let sort_order = match patch.sort_order {
-        Some(order) => order,
+        Some(order) => validate_sort_order(order)?,
         None if status != current.status => next_board_sort_order(conn, &status)?,
         None => current.sort_order,
     };
@@ -348,5 +367,55 @@ mod tests {
             }
         )
         .is_err());
+    }
+
+    #[test]
+    fn bounds_sort_order_and_prevents_overflow_on_append() {
+        let conn = open_mem();
+        for bad in [-1, MAX_SORT_ORDER + 1, i64::MAX] {
+            assert!(
+                insert_board_card(
+                    &conn,
+                    &NewBoardCard {
+                        title: "Bad sort".into(),
+                        sort_order: Some(bad),
+                        ..Default::default()
+                    }
+                )
+                .is_err(),
+                "expected sort_order={bad} to be rejected on insert"
+            );
+        }
+
+        let created = insert_board_card(
+            &conn,
+            &NewBoardCard {
+                title: "Edge valid".into(),
+                status: Some("ready".into()),
+                sort_order: Some(MAX_SORT_ORDER),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(created.sort_order, MAX_SORT_ORDER);
+
+        assert!(update_board_card(
+            &conn,
+            &created.id,
+            &BoardCardPatch {
+                sort_order: Some(i64::MAX),
+                ..Default::default()
+            }
+        )
+        .is_err());
+
+        // Even if an external/legacy row had i64::MAX, next_board_sort_order
+        // returns an error instead of overflowing/panicking.
+        conn.execute(
+            "UPDATE board_cards SET sort_order = ?2 WHERE id = ?1",
+            params![created.id, i64::MAX],
+        )
+        .unwrap();
+        assert!(next_board_sort_order(&conn, "ready").is_err());
     }
 }

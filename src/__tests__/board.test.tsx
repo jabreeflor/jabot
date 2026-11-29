@@ -14,7 +14,13 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { BoardView } from "../views/BoardView";
-import { initialBoardFixtures, useBoard } from "../views/board";
+import {
+  BOARD_UNAVAILABLE_ERROR,
+  initialBoardFixtures,
+  useBoard,
+  useBoardLinkedThreads,
+} from "../views/board";
+import { PullRequestsView } from "../views/PullRequestsView";
 import type {
   BoardCard,
   PullRequest,
@@ -114,8 +120,71 @@ describe("BoardView", () => {
     });
     expect(prChip).toHaveTextContent("Needs review");
     await userEvent.click(prChip);
-    expect(props.onOpenPullRequests).toHaveBeenCalledTimes(1);
+    expect(props.onOpenPullRequests).toHaveBeenCalledWith("pr-23");
     expect(props.onMove).not.toHaveBeenCalled();
+  });
+
+  it("degrades deleted linked sessions and missing PRs gracefully without altering card status", async () => {
+    const props = renderBoard({
+      threads: [],
+      deletedThreadIds: new Set(["auth"]),
+      pullRequests: [],
+      pullsLoading: false,
+    });
+
+    const inProgress = screen.getByRole("region", {
+      name: "In progress column",
+    });
+    // Card stays in its explicit column (In progress).
+    expect(
+      within(inProgress).getByRole("button", {
+        name: "Finish session auth migration",
+      }),
+    ).toBeInTheDocument();
+    expect(within(inProgress).getByText("Session deleted")).toBeInTheDocument();
+    expect(within(inProgress).getByText("PR unavailable")).toBeInTheDocument();
+
+    // Neither stale link is an active navigation trigger.
+    expect(props.onOpenThread).not.toHaveBeenCalled();
+    expect(props.onOpenPullRequests).not.toHaveBeenCalled();
+
+    // Clearing stale links works explicitly without changing status.
+    await userEvent.click(
+      within(inProgress).getByRole("button", {
+        name: "Clear deleted session link on Finish session auth migration",
+      }),
+    );
+    expect(props.onUpdate).toHaveBeenCalledWith("card-auth", {
+      linkedThreadId: null,
+    });
+    await userEvent.click(
+      within(inProgress).getByRole("button", {
+        name: "Clear unavailable PR link on Finish session auth migration",
+      }),
+    );
+    expect(props.onUpdate).toHaveBeenCalledWith("card-auth", {
+      linkedPrId: null,
+      linkedPrLabel: null,
+      linkedPrUrl: null,
+    });
+    expect(props.onMove).not.toHaveBeenCalled();
+  });
+
+  it("shows a host-unavailable state and disables writes when desktop storage is not connected", async () => {
+    const onReconnect = vi.fn();
+    renderBoard({
+      cards: [],
+      unavailable: true,
+      unavailableMessage: "Connecting to SQLite…",
+      onReconnect,
+    });
+
+    expect(screen.getByRole("button", { name: "New card" })).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Connecting to SQLite…",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+    expect(onReconnect).toHaveBeenCalledTimes(1);
   });
 
   it("moves a card via keyboard-accessible status select and drag-and-drop", async () => {
@@ -292,12 +361,16 @@ describe("useBoard hook", () => {
     fixtures: boolean;
   }) {
     const board = useBoard(client, fixtures);
+    const links = useBoardLinkedThreads(client, board.cards, THREADS);
     return (
       <BoardView
         cards={board.cards ?? []}
-        threads={THREADS}
+        threads={links.threads}
+        deletedThreadIds={links.deletedThreadIds}
+        resolvingThreadIds={links.resolvingThreadIds}
         pullRequests={PRS}
         loading={board.loading}
+        unavailable={board.unavailable}
         error={board.error}
         onCreate={board.create}
         onUpdate={board.update}
@@ -462,6 +535,219 @@ describe("useBoard hook", () => {
         cardId: "host-1",
       }),
     );
+  });
+
+  it("refuses local-only writes in desktop mode when client is null before SQLite connects", async () => {
+    let captured: ReturnType<typeof useBoard> | null = null;
+    function Capture() {
+      const state = useBoard(null, false);
+      captured = state;
+      return (
+        <BoardView
+          cards={state.cards ?? []}
+          unavailable={state.unavailable}
+          error={state.error}
+          onCreate={state.create}
+          onUpdate={state.update}
+          onMove={state.move}
+          onDelete={state.remove}
+          onOpenThread={vi.fn()}
+          onOpenPullRequests={vi.fn()}
+        />
+      );
+    }
+
+    render(<Capture />);
+    expect(captured!.unavailable).toBe(true);
+    expect(captured!.ready).toBe(false);
+    expect(captured!.cards).toBeNull();
+    expect(screen.getByRole("button", { name: "New card" })).toBeDisabled();
+
+    await expect(
+      captured!.create({
+        title: "Should not save ephemerally",
+        description: "",
+        status: "ready",
+        category: "Dev",
+        priority: "P2",
+      }),
+    ).rejects.toThrow(BOARD_UNAVAILABLE_ERROR);
+    await expect(captured!.update("x", { title: "nope" })).rejects.toThrow(
+      BOARD_UNAVAILABLE_ERROR,
+    );
+    await expect(captured!.remove("x")).rejects.toThrow(
+      BOARD_UNAVAILABLE_ERROR,
+    );
+    expect(await captured!.move("x", "done")).toBe(false);
+  });
+
+  it("resolves folded, archived, and deleted linked sessions beyond sidebar rows", async () => {
+    const cards: BoardCard[] = [
+      {
+        id: "c-folded",
+        title: "Folded work",
+        description: "",
+        status: "in_progress",
+        category: "Dev",
+        priority: "P1",
+        linkedThreadId: "t-folded",
+        sortOrder: 0,
+        createdAt: "2026-08-20T10:00:00Z",
+        updatedAt: "2026-08-20T10:00:00Z",
+      },
+      {
+        id: "c-archived",
+        title: "Archived work",
+        description: "",
+        status: "in_review",
+        category: "Dev",
+        priority: "P2",
+        linkedThreadId: "t-archived",
+        sortOrder: 0,
+        createdAt: "2026-08-20T10:00:00Z",
+        updatedAt: "2026-08-20T10:00:00Z",
+      },
+      {
+        id: "c-deleted",
+        title: "Deleted session card",
+        description: "",
+        status: "ready",
+        category: "Dev",
+        priority: "P3",
+        linkedThreadId: "t-deleted",
+        sortOrder: 0,
+        createdAt: "2026-08-20T10:00:00Z",
+        updatedAt: "2026-08-20T10:00:00Z",
+      },
+    ];
+    const client = {
+      threadState: vi.fn(async ({ threadId }: { threadId: string }) => {
+        if (threadId === "t-folded") {
+          return {
+            threadId: "t-folded",
+            title: "Folded migration",
+            state: "folded",
+            foldPolicy: "default",
+            cwd: "/tmp",
+            harnessId: "claude",
+            process: {
+              connected: true,
+              acpState: "running",
+              pendingPermissions: 0,
+              resumable: true,
+            },
+            runs: [],
+            unread: 0,
+          };
+        }
+        if (threadId === "t-archived") {
+          return {
+            threadId: "t-archived",
+            title: "Archived spike",
+            state: "archived",
+            foldPolicy: "default",
+            cwd: "/tmp",
+            harnessId: "claude",
+            process: {
+              connected: false,
+              acpState: "idle",
+              pendingPermissions: 0,
+              resumable: false,
+            },
+            runs: [],
+            unread: 0,
+          };
+        }
+        return {
+          threadId: "t-deleted",
+          title: "Gone",
+          state: "deleted",
+          deletedAt: "2026-08-20T12:00:00Z",
+          foldPolicy: "default",
+          cwd: "/tmp",
+          harnessId: "claude",
+          process: {
+            connected: false,
+            acpState: "idle",
+            pendingPermissions: 0,
+            resumable: false,
+          },
+          runs: [],
+          unread: 0,
+        };
+      }),
+    } as unknown as HostClient;
+
+    function LinkedHarness() {
+      const links = useBoardLinkedThreads(client, cards, []);
+      return (
+        <BoardView
+          cards={cards}
+          threads={links.threads}
+          deletedThreadIds={links.deletedThreadIds}
+          resolvingThreadIds={links.resolvingThreadIds}
+          pullRequests={PRS}
+          onCreate={vi.fn(async () => undefined)}
+          onUpdate={vi.fn(async () => undefined)}
+          onMove={vi.fn(async () => true)}
+          onDelete={vi.fn(async () => undefined)}
+          onOpenThread={vi.fn()}
+          onOpenPullRequests={vi.fn()}
+        />
+      );
+    }
+
+    render(<LinkedHarness />);
+    expect(
+      await screen.findByRole("button", { name: /Folded migration.*sleeping/ }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Archived spike.*archived/ }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Session deleted")).toBeInTheDocument();
+    // Card status remains Ready despite linked session deletion.
+    const readyCol = screen.getByRole("region", { name: "Ready column" });
+    expect(
+      within(readyCol).getByRole("button", { name: "Deleted session card" }),
+    ).toBeInTheDocument();
+  });
+
+  it("restores focus to the moved card's status select and scrolls it into view after changing columns", async () => {
+    const scrollSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollSpy;
+
+    render(<BoardHarness client={null} fixtures={true} />);
+
+    const initialSelect = screen.getByLabelText(
+      "Status for Book Q4 offsite venue & travel",
+    );
+    initialSelect.focus();
+    expect(initialSelect).toHaveFocus();
+
+    await userEvent.selectOptions(initialSelect, "done");
+
+    const doneCol = screen.getByRole("region", { name: "Done column" });
+    const movedSelect = within(doneCol).getByLabelText(
+      "Status for Book Q4 offsite venue & travel",
+    );
+    expect(movedSelect).toHaveFocus();
+    expect(scrollSpy).toHaveBeenCalledWith({
+      block: "nearest",
+      inline: "nearest",
+    });
+  });
+
+  it("opens the specific PR workspace when PullRequestsView receives initialPrId", () => {
+    render(
+      <PullRequestsView
+        pullRequests={PRS}
+        initialPrId="pr-23"
+        onOpenThread={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByRole("heading", { name: /Migrate auth to sessions/ }),
+    ).toBeInTheDocument();
   });
 });
 

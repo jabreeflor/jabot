@@ -389,6 +389,12 @@ export interface InboxCard {
   createdAt: string;
   /** ISO-8601 when marked read; null/undefined means unread. */
   readAt?: string | null;
+  /** Associated host run ID when backed by a run (e.g. schedule fire). */
+  runId?: string;
+  /** Structured host payload metadata (schedule fire/PR event subtype, etc.). */
+  payload?: Record<string, unknown>;
+  /** Underlying `inbox_events` IDs collapsed into this card (e.g. by a live ask). */
+  backingEventIds?: readonly string[];
   source: CardSource;
   detail?: InboxDetail;
 }
@@ -418,6 +424,7 @@ export interface PullRequest {
   title: string;
   status: PrStatus;
   checkState: "passing" | "running" | "failing" | null;
+  reviewState?: "approved" | "changes_requested" | "review_required" | null;
   updatedAt: string;
   additions: number;
   deletions: number;
@@ -531,6 +538,6 @@ export type Selection =
   | { view: "new-chat"; folderId: string | null }
   | { view: "board" }
   | { view: "inbox" }
-  | { view: "prs" }
+  | { view: "prs"; prId?: string }
   | { view: "schedules" }
   | { view: "settings" };
