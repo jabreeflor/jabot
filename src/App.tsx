@@ -139,12 +139,34 @@ type EditorState =
 /** Editing only: a *new* schedule is written as a prompt inside the Schedules
     screen (#25), so the modal never opens without a record behind it. */
 type ScheduleEditorState = { open: false } | { open: true; scheduleId: string };
+/** `opener` is the sidebar row the menu was raised from: carried through the
+    menu and into whatever dialog it opens, so focus returns to the row and
+    not to `<body>` when that dialog closes (JAB-001). */
 type MenuState =
-  | { kind: "thread"; thread: ThreadSummary; position: MenuPosition }
-  | { kind: "bot"; bot: Bot; position: MenuPosition }
+  | {
+      kind: "thread";
+      thread: ThreadSummary;
+      position: MenuPosition;
+      opener: HTMLElement | null;
+    }
+  | {
+      kind: "bot";
+      bot: Bot;
+      position: MenuPosition;
+      opener: HTMLElement | null;
+    }
   | null;
 /** A thread the rename card or the delete confirmation is open on. */
-type ThreadTarget = { threadId: string; title: string } | null;
+type ThreadTarget = {
+  threadId: string;
+  title: string;
+  opener: HTMLElement | null;
+} | null;
+/** One opening of the Rename card. `token` is unique per opening, so a save's
+    late answer can tell whether the card it was sent from is still the one
+    on screen (JAB-003). */
+type RenameTarget =
+  (NonNullable<ThreadTarget> & { token: number; pending: boolean }) | null;
 type HostSession = ReturnType<typeof useHost>;
 
 /**
@@ -230,10 +252,20 @@ function AppShell({
   const [editorError, setEditorError] = useState<string | null>(null);
   const [createError, setCreateError] = useState<string | null>(null);
   const [menu, setMenu] = useState<MenuState>(null);
-  const [renaming, setRenaming] = useState<ThreadTarget>(null);
+  const [renaming, setRenamingState] = useState<RenameTarget>(null);
+  // The rename card on screen right now, readable from a save's completion
+  // handler without closing over a stale render. Written only through
+  // `setRenaming`, so it and the state never disagree.
+  const renamingRef = useRef<RenameTarget>(null);
+  const renameTokens = useRef(0);
+  const setRenaming = useCallback((next: RenameTarget) => {
+    renamingRef.current = next;
+    setRenamingState(next);
+  }, []);
   const [renameError, setRenameError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<ThreadTarget>(null);
   const [replacing, setReplacing] = useState<string | null>(null);
+  const [replaceOpener, setReplaceOpener] = useState<HTMLElement | null>(null);
   const [replaceBusy, setReplaceBusy] = useState(false);
   const [replaceError, setReplaceError] = useState<string | null>(null);
   const [menuError, setMenuError] = useState<string | null>(null);
@@ -552,37 +584,65 @@ function AppShell({
     setPreviewReadIds((prev) => new Set([...prev, ...ids]));
   }
 
-  function openRename(thread: ThreadSummary) {
+  function openRename(thread: ThreadSummary, opener: HTMLElement | null) {
     setMenu(null);
     setRenameError(null);
-    setRenaming({ threadId: thread.id, title: thread.title });
+    renameTokens.current += 1;
+    setRenaming({
+      threadId: thread.id,
+      title: thread.title,
+      opener,
+      token: renameTokens.current,
+      pending: false,
+    });
   }
 
-  /** Persist a new title (JAB-003). The card stays open on a refusal. */
+  function closeRename() {
+    setRenaming(null);
+    setRenameError(null);
+  }
+
+  /**
+   * Persist a new title (JAB-003). The card stays open on a refusal.
+   *
+   * Bound to the opening it was sent from: a slow answer for thread A that
+   * lands after A's card was cancelled and B's opened must neither close B's
+   * card nor put A's error in it. A second Save while one is in flight is
+   * ignored (the button is disabled too).
+   */
   function saveRename(title: string) {
-    if (!renaming) return;
-    const { threadId } = renaming;
+    const target = renamingRef.current;
+    if (!target || target.pending) return;
+    const { threadId, token } = target;
+    const stillOpen = () => renamingRef.current?.token === token;
     if (client && isHostThread(threadId)) {
       setRenameError(null);
+      setRenaming({ ...target, pending: true });
       registered
         .rename(threadId, title)
         .then(() => {
-          setRenaming(null);
+          // The title changed whether or not anyone is still looking.
           // Notification rows quote the thread's title.
           inbox.reload();
           bumpBoardLinks();
+          if (stillOpen()) closeRename();
         })
-        .catch((err) => setRenameError(formatError(err)));
+        .catch((err) => {
+          const current = renamingRef.current;
+          if (current?.token !== token) return;
+          setRenaming({ ...current, pending: false });
+          setRenameError(formatError(err));
+        });
       return;
     }
     dispatch({ type: "renameThread", threadId, title });
-    setRenaming(null);
+    closeRename();
   }
 
   /** Delete asks first, naming the thread (JAB-005). */
-  function askDelete(thread: ThreadSummary) {
+  function askDelete(thread: ThreadSummary, opener: HTMLElement | null) {
     setMenu(null);
-    setConfirmDelete({ threadId: thread.id, title: thread.title });
+    setConfirmDelete({ threadId: thread.id, title: thread.title, opener });
   }
 
   function confirmDeleteThread() {
@@ -622,9 +682,10 @@ function AppShell({
     setPreviewReadIds((prev) => new Set([...prev, ...ids]));
   }
 
-  function openReplace(bot: Bot) {
+  function openReplace(bot: Bot, opener: HTMLElement | null) {
     setMenu(null);
     setReplaceError(null);
+    setReplaceOpener(opener);
     setReplacing(bot.id);
   }
 
@@ -1014,6 +1075,10 @@ function AppShell({
   // Which thread, and which bot, each unread bell row belongs to — the dots
   // and the counts the row menus act on (JAB-002, JAB-007). Drawn from the
   // same feed as the bell, so a row's dot and the bell can never disagree.
+  // The feed is complete for unread rows: `inbox/list` returns every unread
+  // card however old, not just the newest page. Ownership comes from the
+  // host's complete thread → bot map first, so an ask on a folderless
+  // standing thread still counts toward (and is cleared with) its bot.
   const threadBots = useMemo(() => {
     const owners = new Map<string, string>();
     for (const thread of hostThreads.length > 0
@@ -1026,11 +1091,38 @@ function AppShell({
     for (const card of inboxCards) {
       if (card.botId) owners.set(card.threadId, card.botId);
     }
+    for (const [threadId, botId] of inbox.threadBots) {
+      owners.set(threadId, botId);
+    }
     return owners;
-  }, [hostThreads, fixtures, state.threads, inboxCards]);
+  }, [hostThreads, fixtures, state.threads, inboxCards, inbox.threadBots]);
+  // Which thread each loaded card (and each event it collapsed) is on, so a
+  // grouped row's ids are split by their real owner before any mark-read
+  // call names them (JAB-002). The host checks again; this keeps the
+  // optimistic redraw from clearing another thread's card meanwhile.
+  const cardThreads = useMemo(() => {
+    const owners = new Map<string, string>();
+    for (const card of inboxCards) {
+      owners.set(card.id, card.threadId);
+      for (const id of card.backingEventIds ?? []) {
+        owners.set(id, card.threadId);
+      }
+    }
+    return owners;
+  }, [inboxCards]);
+  const readCardIds = useMemo(
+    () =>
+      new Set(inboxCards.filter((card) => card.readAt).map((card) => card.id)),
+    [inboxCards],
+  );
   const unreadByThread = useMemo(
-    () => unreadIdsByThread(notificationFeed),
-    [notificationFeed],
+    () =>
+      unreadIdsByThread(
+        notificationFeed,
+        (id) => cardThreads.get(id),
+        (id) => readCardIds.has(id) || effectiveReadIds.has(id),
+      ),
+    [notificationFeed, cardThreads, readCardIds, effectiveReadIds],
   );
   const unreadByBot = useMemo(() => {
     const byBot = new Map<string, string[]>();
@@ -1041,17 +1133,15 @@ function AppShell({
     }
     return byBot;
   }, [unreadByThread, threadBots]);
-  const unreadCountByThread = useMemo(
-    () => unreadItemCounts(notificationFeed, (id) => id),
-    [notificationFeed],
-  );
-  const unreadCountByBot = useMemo(
-    () => unreadItemCounts(notificationFeed, (id) => threadBots.get(id)),
-    [notificationFeed, threadBots],
-  );
   const unreadThreadIds = useMemo(
-    () => new Set(unreadCountByThread.keys()),
-    [unreadCountByThread],
+    () => new Set(unreadByThread.keys()),
+    [unreadByThread],
+  );
+  // Threads, not rows: two unread rows on one thread are one thread in
+  // "Mark all bot threads as read (N)".
+  const unreadCountByBot = useMemo(
+    () => unreadThreadCounts(unreadThreadIds, (id) => threadBots.get(id)),
+    [unreadThreadIds, threadBots],
   );
   const unreadBotIds = useMemo(
     () => new Set(unreadCountByBot.keys()),
@@ -1170,10 +1260,12 @@ function AppShell({
           setNewChatError(null);
           setSelection({ view: "new-chat", folderId });
         }}
-        onThreadMenu={(thread, position) =>
-          setMenu({ kind: "thread", thread, position })
+        onThreadMenu={(thread, position, opener) =>
+          setMenu({ kind: "thread", thread, position, opener: opener ?? null })
         }
-        onBotMenu={(bot, position) => setMenu({ kind: "bot", bot, position })}
+        onBotMenu={(bot, position, opener) =>
+          setMenu({ kind: "bot", bot, position, opener: opener ?? null })
+        }
         unreadThreadIds={unreadThreadIds}
         unreadBotIds={unreadBotIds}
         menuThreadId={menu?.kind === "thread" ? menu.thread.id : null}
@@ -1416,12 +1508,13 @@ function AppShell({
           threadState={menu.thread.state}
           unread={unreadThreadIds.has(menu.thread.id)}
           position={menu.position}
+          returnFocus={menu.opener}
           onClose={() => setMenu(null)}
           onMarkRead={() => markThreadRead(menu.thread.id)}
-          onRename={() => openRename(menu.thread)}
+          onRename={() => openRename(menu.thread, menu.opener)}
           onFold={(policy) => foldThread(menu.thread.id, policy)}
           onArchive={() => archiveThread(menu.thread.id)}
-          onDelete={() => askDelete(menu.thread)}
+          onDelete={() => askDelete(menu.thread, menu.opener)}
         />
       )}
 
@@ -1437,10 +1530,11 @@ function AppShell({
             (bot) => !bot.isChief && bot.id !== menu.bot.id,
           )}
           position={menu.position}
+          returnFocus={menu.opener}
           onClose={() => setMenu(null)}
           onTogglePin={() => toggleBotPin(menu.bot)}
           onMarkRead={() => markBotRead(menu.bot)}
-          onReplace={() => openReplace(menu.bot)}
+          onReplace={() => openReplace(menu.bot, menu.opener)}
           onEdit={() => {
             setMenu(null);
             setEditor({ open: true, botId: menu.bot.id });
@@ -1450,19 +1544,21 @@ function AppShell({
 
       {renaming && (
         <RenameThreadModal
+          // A fresh card per opening: B's card never inherits A's typing.
+          key={renaming.token}
           title={renaming.title}
           error={renameError}
+          pending={renaming.pending}
+          returnFocus={renaming.opener}
           onSave={saveRename}
-          onCancel={() => {
-            setRenaming(null);
-            setRenameError(null);
-          }}
+          onCancel={closeRename}
         />
       )}
 
       {confirmDelete && (
         <ConfirmDeleteDialog
           title={confirmDelete.title}
+          returnFocus={confirmDelete.opener}
           onConfirm={confirmDeleteThread}
           onCancel={() => setConfirmDelete(null)}
         />
@@ -1471,6 +1567,7 @@ function AppShell({
       {replacingBot && (
         <ReplacePinnedBotModal
           bot={replacingBot}
+          returnFocus={replaceOpener}
           bots={bots}
           busy={replaceBusy}
           error={replaceError}
@@ -1953,6 +2050,14 @@ export default App;
  * Every id a thread's unread bell rows answer to — the row's own id and its
  * read targets — keyed by thread. What Mark as read sends so a synthesized
  * row (a live ask, a schedule fire) clears in the same call as the cards.
+ *
+ * A grouped row (one pull request, cards on two threads) carries ids from
+ * more than one thread; each id goes to the thread `ownerOf` says it is on,
+ * so marking one thread read never names another thread's card (JAB-002).
+ * Ids with no known owner (synthesized ones) stay with the row's thread, and
+ * the host decides whether they really are its. Ids already read are left
+ * out: a grouped row stays unread while *any* owner still has a card waiting,
+ * but only that owner's row should keep its dot.
  */
 function unreadIdsByThread(
   feed: readonly {
@@ -1962,28 +2067,31 @@ function unreadIdsByThread(
     sleeping: boolean;
     readTargetIds: readonly string[];
   }[],
+  ownerOf: (id: string) => string | undefined = () => undefined,
+  isRead: (id: string) => boolean = () => false,
 ): Map<string, string[]> {
   const byThread = new Map<string, string[]>();
   for (const item of feed) {
     if (item.read || item.sleeping || !item.threadId) continue;
-    const ids = byThread.get(item.threadId) ?? [];
     for (const id of [item.id, ...item.readTargetIds]) {
+      if (isRead(id)) continue;
+      const threadId = ownerOf(id) ?? item.threadId;
+      const ids = byThread.get(threadId) ?? [];
       if (!ids.includes(id)) ids.push(id);
+      byThread.set(threadId, ids);
     }
-    byThread.set(item.threadId, ids);
   }
   return byThread;
 }
 
-/** How many unread bell rows each key owns; rows with no key are skipped. */
-function unreadItemCounts(
-  feed: readonly { threadId?: string; read: boolean; sleeping: boolean }[],
+/** How many distinct unread threads each key owns; unowned threads are skipped. */
+function unreadThreadCounts(
+  threadIds: Iterable<string>,
   keyOf: (threadId: string) => string | undefined,
 ): Map<string, number> {
   const counts = new Map<string, number>();
-  for (const item of feed) {
-    if (item.read || item.sleeping || !item.threadId) continue;
-    const key = keyOf(item.threadId);
+  for (const threadId of threadIds) {
+    const key = keyOf(threadId);
     if (!key) continue;
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }

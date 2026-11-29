@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use uuid::Uuid;
 
 use super::error::StoreError;
@@ -438,19 +438,34 @@ fn pinnable_bot(conn: &Connection, id: &str) -> Result<BotRow, StoreError> {
     Ok(bot)
 }
 
+/// Open the write transaction a pin change runs in.
+///
+/// `IMMEDIATE`, and opened *before* either bot is read: a deferred transaction
+/// takes the write lock only at its first write, so a second connection could
+/// pin the same previously unpinned bot between our read and our write, and
+/// we would then move it again and leave a gap. With the lock held from the
+/// start, every precondition read sees the state the write will land on, and a
+/// competing writer waits on `busy_timeout` and then reads ours.
+fn pin_transaction(conn: &Connection) -> Result<Transaction<'_>, StoreError> {
+    Ok(Transaction::new_unchecked(
+        conn,
+        TransactionBehavior::Immediate,
+    )?)
+}
+
 /// Pin a bot into the next slot, or unpin it and close the gap (JAB-006).
 ///
 /// Idempotent both ways: pinning a pinned bot keeps the slot it already has,
 /// so a double click cannot shuffle the list. Returns the pinned ids in slot
 /// order — the whole answer, because one change can renumber every slot below
-/// it.
+/// it — read inside the same transaction as the write.
 pub fn set_bot_pinned(
     conn: &Connection,
     id: &str,
     pinned: bool,
 ) -> Result<Vec<String>, StoreError> {
-    let bot = pinnable_bot(conn, id)?;
-    let tx = conn.unchecked_transaction()?;
+    let tx = pin_transaction(conn)?;
+    let bot = pinnable_bot(&tx, id)?;
     match (pinned, bot.pinned_order) {
         (true, None) => {
             let next: i64 = tx.query_row(
@@ -480,7 +495,8 @@ pub fn set_bot_pinned(
 /// configuration, threads or transcript is touched, only `pinned_order`. When
 /// the replacement is already pinned the two trade places, so nobody falls
 /// off the top as a side effect of a swap; otherwise it takes the slot and
-/// the replaced bot drops back into the unpinned list.
+/// the replaced bot drops back into the unpinned list. Both slots are read
+/// under the same write lock as the swap — see [`pin_transaction`].
 pub fn replace_pinned_bot(
     conn: &Connection,
     id: &str,
@@ -489,12 +505,12 @@ pub fn replace_pinned_bot(
     if id == with_id {
         return Err(StoreError::invalid("a bot cannot replace itself"));
     }
-    let current = pinnable_bot(conn, id)?;
+    let tx = pin_transaction(conn)?;
+    let current = pinnable_bot(&tx, id)?;
     let slot = current
         .pinned_order
         .ok_or_else(|| StoreError::invalid("only a pinned bot can be replaced"))?;
-    let replacement = pinnable_bot(conn, with_id)?;
-    let tx = conn.unchecked_transaction()?;
+    let replacement = pinnable_bot(&tx, with_id)?;
     // Vacate first: the partial unique index would refuse a moment where two
     // rows hold the same slot.
     tx.execute("UPDATE bots SET pinned_order = NULL WHERE id = ?1", [id])?;

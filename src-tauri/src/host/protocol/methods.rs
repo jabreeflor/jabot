@@ -1225,6 +1225,11 @@ pub struct InboxListResult {
     /// rows, pending asks) persisted as read (JAB-012).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub read_ids: Vec<String>,
+    /// Owning bot for every live bot thread, keyed by thread id (JAB-007).
+    /// Complete rather than limited to the threads `events` mentions, so an
+    /// ask on a folderless standing thread still resolves to its bot.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub thread_bots: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -2327,6 +2332,12 @@ pub struct BotView {
     /// waiting, and querying for that would be asking a question with a known
     /// answer.
     pub unread: i64,
+    /// Distinct threads with something unread — cards or open asks — that
+    /// this bot owns: the `(N)` in "Mark all bot threads as read (N)"
+    /// (JAB-007). `unread` counts cards, so two cards on one thread would
+    /// read as two threads. Only `crew/list` fills it; other answers say 0.
+    #[serde(default)]
+    pub unread_threads: i64,
     /// The last thing said in this bot's standing thread, as one line — the
     /// second line of its sidebar chat row. `None` for a bot nobody has
     /// talked to yet, which is not the same as an empty string: the row draws

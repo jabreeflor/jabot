@@ -314,6 +314,7 @@ describe("Sidebar", () => {
     expect(props.onThreadMenu).toHaveBeenCalledWith(
       expect.objectContaining({ id: "auth" }),
       expect.objectContaining({ x: expect.any(Number) }),
+      screen.getByRole("button", { name: /Auth migration/ }),
     );
   });
 

@@ -15,7 +15,7 @@
  */
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "../App";
 import {
@@ -31,6 +31,7 @@ import {
   type HostClient,
   type InboxEventView,
   type InboxListResult,
+  type PendingPermissionView,
   type ThreadStateResult,
 } from "../host";
 
@@ -148,6 +149,12 @@ describe("context menus on host-owned rows", () => {
   let threads: FolderThreadView[];
   let bots: BotView[];
   let events: InboxEventView[];
+  /** The complete thread → bot map `inbox/list` answers with (JAB-007). */
+  let threadBots: Record<string, string> | undefined;
+  /** Live asks `permission/pending` answers with. */
+  let asks: PendingPermissionView[];
+  /** Synthesized ids the host has persisted as read (`notification_reads`). */
+  let readIds: Set<string>;
   /** When true, `folder/list` keeps answering with deleted rows — a host
       that has not caught up yet. */
   let staleList: boolean;
@@ -185,7 +192,7 @@ describe("context menus on host-owned rows", () => {
         truncated: false,
         queued: [],
       })),
-      pendingPermissions: vi.fn(async () => ({ requests: [] })),
+      pendingPermissions: vi.fn(async () => ({ requests: asks })),
     } as unknown as HostClient;
   }
 
@@ -222,6 +229,9 @@ describe("context menus on host-owned rows", () => {
       event("ev-docs", "t-docs", "Docs pass"),
     ];
     staleList = false;
+    threadBots = undefined;
+    asks = [];
+    readIds = new Set();
     for (const fn of [
       listFolders,
       listCrew,
@@ -252,13 +262,25 @@ describe("context menus on host-owned rows", () => {
       events,
       sleeping: [],
       unread: events.filter((e) => !e.readAt).length,
-      readIds: [],
+      readIds: [...readIds],
+      ...(threadBots ? { threadBots } : {}),
     }));
     markThreadRead.mockImplementation(
-      async ({ threadId }: { threadId: string }) => {
+      async ({
+        threadId,
+        notificationIds = [],
+      }: {
+        threadId: string;
+        notificationIds?: string[];
+      }) => {
+        // What the host does: this thread's cards, and only the named ids
+        // that are not another thread's card.
         events = events.map((e) =>
           e.threadId === threadId ? { ...e, readAt: "now" } : e,
         );
+        for (const id of notificationIds) {
+          if (!events.some((e) => e.id === id)) readIds.add(id);
+        }
         return { updated: 1, unread: 0 };
       },
     );
@@ -635,6 +657,279 @@ describe("context menus on host-owned rows", () => {
     expect(
       within(menu).getByRole("menuitem", { name: "Edit bot" }),
     ).toBeInTheDocument();
+  });
+
+  // ---- review fixes on #322 -------------------------------------------
+
+  it("counts a bot's unread threads, not cards, and sweeps an ask on its folderless standing thread", async () => {
+    // Two unread cards on one code thread, plus a live ask on Grok's
+    // standing thread — which has no folder row, so only the host's
+    // `threadBots` map can say whose it is.
+    events = [
+      event("ev-auth", "t-auth", "Auth migration", "grok"),
+      {
+        ...event("ev-auth-2", "t-auth", "Auth migration", "grok"),
+        kind: "failed",
+      },
+    ];
+    asks = [
+      {
+        requestId: "req-standing",
+        threadId: "bot-grok",
+        title: "Run a command",
+        subject: {},
+        options: [],
+        createdAt: "2026-11-29T00:00:01Z",
+        stale: false,
+      },
+    ];
+    threadBots = { "t-auth": "grok", "bot-grok": "grok" };
+    // Three cards' worth of `unread`, but two threads.
+    bots = bots.map((row) =>
+      row.botId === "grok" ? { ...row, unread: 3, unreadThreads: 2 } : row,
+    );
+    await renderApp();
+    await userEvent.pointer({ keys: "[MouseRight]", target: row(/^Grok/) });
+    await userEvent.click(
+      await screen.findByRole("menuitem", {
+        name: "Mark all bot threads as read (2)",
+      }),
+    );
+    expect(markBotRead).toHaveBeenCalledTimes(1);
+    const sent = markBotRead.mock.calls[0][0] as {
+      botId: string;
+      notificationIds: string[];
+    };
+    expect(sent.botId).toBe("grok");
+    expect([...sent.notificationIds].sort()).toEqual(
+      ["ev-auth", "ev-auth-2", "req-standing"].sort(),
+    );
+  });
+
+  it("keeps a thread's dot when its only unread card is older than the newest 100", async () => {
+    // What the host now answers: a page of 100 read cards, plus every unread
+    // card past the page (JAB-002).
+    events = [
+      ...Array.from({ length: 100 }, (_, n) => ({
+        ...event(`ev-docs-${n}`, "t-docs", "Docs pass"),
+        createdAt: `2026-11-29T01:${String(n % 60).padStart(2, "0")}:00Z`,
+        readAt: "earlier",
+      })),
+      {
+        ...event("ev-auth-old", "t-auth", "Auth migration", "grok"),
+        createdAt: "2026-01-01T00:00:00Z",
+      },
+    ];
+    await renderApp();
+    expect(row(/Docs pass/)).not.toHaveAccessibleName(/unread/);
+    await userEvent.pointer({
+      keys: "[MouseRight]",
+      target: row(/Auth migration/),
+    });
+    await userEvent.click(
+      screen.getByRole("menuitem", { name: "Mark as read" }),
+    );
+    expect(markThreadRead).toHaveBeenCalledWith({
+      threadId: "t-auth",
+      notificationIds: ["ev-auth-old"],
+    });
+  });
+
+  it("never names another thread's card when a grouped row is marked read", async () => {
+    // One pull request, a card on each thread: the bell groups them into one
+    // row whose primary is the newer, t-docs.
+    const pr = (id: string, threadId: string, title: string, at: string) => ({
+      ...event(id, threadId, title, threadId === "t-auth" ? "grok" : undefined),
+      kind: "pr",
+      title: "PR #7",
+      payload: { prId: "pr-7", event: "checks_failed" },
+      createdAt: at,
+    });
+    events = [
+      pr("ev-pr-auth", "t-auth", "Auth migration", "2026-11-29T00:00:00Z"),
+      pr("ev-pr-docs", "t-docs", "Docs pass", "2026-11-29T00:05:00Z"),
+    ];
+    await renderApp();
+    expect(row(/Docs pass/)).toHaveAccessibleName(/unread/);
+    await userEvent.pointer({ keys: "[MouseRight]", target: row(/Docs pass/) });
+    await userEvent.click(
+      screen.getByRole("menuitem", { name: "Mark as read" }),
+    );
+    expect(markThreadRead).toHaveBeenCalledWith({
+      threadId: "t-docs",
+      notificationIds: ["ev-pr-docs", "pr:pr-7"],
+    });
+    await waitFor(() =>
+      expect(row(/Docs pass/)).not.toHaveAccessibleName(/unread/),
+    );
+    // t-auth's own card is still unread, so its dot stays.
+    expect(row(/Auth migration/)).toHaveAccessibleName(/unread/);
+  });
+
+  it("re-titles a thread's notification from its new name after a rename", async () => {
+    events = [
+      {
+        ...event("ev-auth", "t-auth", "Auth migration", "grok"),
+        title: "Auth migration finished",
+        payload: { reason: "done" },
+      },
+      {
+        ...event("ev-sched", "t-docs", "Docs pass"),
+        title: "Morning triage finished",
+        payload: { reason: "done", source: "schedule", scheduleId: "s-1" },
+      },
+    ];
+    renameThread.mockImplementation(
+      async ({ threadId, title }: { threadId: string; title: string }) => {
+        threads = threads.map((t) =>
+          t.threadId === threadId ? { ...t, title } : t,
+        );
+        // The host stores the old sentence; it answers the new thread title.
+        events = events.map((e) =>
+          e.threadId === threadId ? { ...e, threadTitle: title } : e,
+        );
+        return stateOf(threadId, title);
+      },
+    );
+    await renderApp();
+    await userEvent.pointer({
+      keys: "[MouseRight]",
+      target: row(/Auth migration/),
+    });
+    await userEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+    const field = screen.getByRole("textbox", { name: "Name" });
+    await userEvent.clear(field);
+    await userEvent.type(field, "Ship OAuth{Enter}");
+    await screen.findByRole("button", { name: /^Ship OAuth/ });
+
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Notifications/ }),
+    );
+    await screen.findByRole("heading", { level: 1, name: "Notifications" });
+    expect(await screen.findByText("Ship OAuth finished")).toBeVisible();
+    expect(screen.queryByText("Auth migration finished")).toBeNull();
+    // A scheduled run is named after its schedule, not the thread.
+    expect(screen.getByText("Morning triage finished")).toBeVisible();
+  });
+
+  /** A promise the test settles by hand — a slow host. */
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<T>((yes, no) => {
+      resolve = yes;
+      reject = no;
+    });
+    return { promise, resolve, reject };
+  }
+
+  async function openRenameFor(name: RegExp) {
+    await userEvent.pointer({ keys: "[MouseRight]", target: row(name) });
+    await userEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+    return screen.getByRole("dialog", { name: "Rename thread" });
+  }
+
+  it("ignores a second Save while one is in flight, and a late success never closes the next card", async () => {
+    const slow = deferred<ThreadStateResult>();
+    renameThread.mockImplementationOnce(() => slow.promise);
+    await renderApp();
+    let dialog = await openRenameFor(/Auth migration/);
+    const field = within(dialog).getByRole("textbox", { name: "Name" });
+    await userEvent.clear(field);
+    await userEvent.type(field, "Ship OAuth{Enter}");
+    expect(
+      within(dialog).getByRole("button", { name: "Saving…" }),
+    ).toBeDisabled();
+    // A second Enter on the same card sends nothing.
+    await userEvent.type(field, "{Enter}");
+    expect(renameThread).toHaveBeenCalledTimes(1);
+
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Cancel" }),
+    );
+    dialog = await openRenameFor(/Docs pass/);
+    expect(within(dialog).getByRole("textbox", { name: "Name" })).toHaveValue(
+      "Docs pass",
+    );
+
+    // A's answer lands now. B's card is not A's to close.
+    slow.resolve(stateOf("t-auth", "Ship OAuth"));
+    await screen.findByRole("button", { name: /^Ship OAuth/ });
+    dialog = screen.getByRole("dialog", { name: "Rename thread" });
+    expect(within(dialog).getByRole("textbox", { name: "Name" })).toHaveValue(
+      "Docs pass",
+    );
+    expect(within(dialog).getByRole("button", { name: "Save" })).toBeEnabled();
+  });
+
+  it("never puts a late failure for one thread into the next thread's card", async () => {
+    const slow = deferred<ThreadStateResult>();
+    renameThread.mockImplementationOnce(() => slow.promise);
+    await renderApp();
+    let dialog = await openRenameFor(/Auth migration/);
+    await userEvent.type(
+      within(dialog).getByRole("textbox", { name: "Name" }),
+      "!{Enter}",
+    );
+    await userEvent.keyboard("{Escape}");
+    dialog = await openRenameFor(/Docs pass/);
+
+    slow.reject(
+      new HostRpcError({
+        code: RPC_ERROR.INVALID_PARAMS,
+        message: "thread title must be at most 200 characters",
+      }),
+    );
+    // Let the rejection run its handlers.
+    await new Promise((settle) => setTimeout(settle, 0));
+    dialog = screen.getByRole("dialog", { name: "Rename thread" });
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(within(dialog).getByRole("textbox", { name: "Name" })).toHaveValue(
+      "Docs pass",
+    );
+  });
+
+  describe("focus after Rename (Chromium: select() focuses the input)", () => {
+    let restore: () => void;
+    beforeEach(() => {
+      // jsdom's select() leaves focus alone; Chromium's moves it into the
+      // field during mount — before the modal can note who opened it. Model
+      // the browser so the test fails the way the app did.
+      const original = HTMLInputElement.prototype.select;
+      HTMLInputElement.prototype.select = function select(
+        this: HTMLInputElement,
+      ) {
+        this.focus();
+        original.call(this);
+      };
+      restore = () => {
+        HTMLInputElement.prototype.select = original;
+      };
+    });
+    afterEach(() => restore());
+
+    it("returns focus to the invoking row on Escape", async () => {
+      await renderApp();
+      const target = row(/Docs pass/);
+      target.focus();
+      await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+      await userEvent.keyboard("{ArrowDown}{Enter}");
+      const field = screen.getByRole("textbox", { name: "Name" });
+      expect(field).toHaveFocus();
+      await userEvent.keyboard("{Escape}");
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(target).toHaveFocus();
+    });
+
+    it("returns focus to the invoking row on Cancel, even when opened by a right-click", async () => {
+      await renderApp();
+      const target = row(/Auth migration/);
+      const dialog = await openRenameFor(/Auth migration/);
+      await userEvent.click(
+        within(dialog).getByRole("button", { name: "Cancel" }),
+      );
+      expect(target).toHaveFocus();
+    });
   });
 });
 

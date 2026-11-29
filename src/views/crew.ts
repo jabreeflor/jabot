@@ -60,7 +60,10 @@ export function botRow(bot: BotView): Bot {
     // the field answers `undefined`, which draws no dot — the honest reading,
     // and the one the app has been living with.
     unread: bot.unread > 0,
-    unreadCount: bot.unread > 0 ? bot.unread : 0,
+    // Threads, not cards: the menu says "mark all bot threads as read (N)",
+    // and two cards on one thread are one thread (JAB-007). An older host
+    // without the count still gets an honest "something is waiting".
+    unreadCount: bot.unreadThreads ?? (bot.unread > 0 ? 1 : 0),
     pinnedOrder: bot.pinnedOrder ?? null,
     // Absent stays absent rather than becoming an empty string: the row draws
     // the persona for a bot with no conversation yet, and "" would draw a

@@ -4,6 +4,7 @@
  */
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -130,6 +131,87 @@ describe("RenameThreadModal", () => {
     expect(onCancel).toHaveBeenCalledTimes(1);
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onCancel).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("RenameThreadModal while a save is in flight (JAB-003)", () => {
+  it("holds Save still and ignores a second Enter", async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn();
+    render(
+      <RenameThreadModal
+        title="Auth migration"
+        pending
+        onSave={onSave}
+        onCancel={vi.fn()}
+      />,
+    );
+    const save = screen.getByRole("button", { name: "Saving…" });
+    expect(save).toBeDisabled();
+    expect(save).toHaveAttribute("aria-busy", "true");
+    await user.type(screen.getByLabelText("Name"), "!{Enter}");
+    expect(onSave).not.toHaveBeenCalled();
+  });
+});
+
+describe("dialog focus return (JAB-001)", () => {
+  it("returns focus to the named opener, not to the field that focused itself", async () => {
+    const user = userEvent.setup();
+    const opener = document.createElement("button");
+    opener.textContent = "Auth migration";
+    document.body.appendChild(opener);
+    const original = HTMLInputElement.prototype.select;
+    // Chromium focuses a field on select(); jsdom does not.
+    HTMLInputElement.prototype.select = function select(
+      this: HTMLInputElement,
+    ) {
+      this.focus();
+      original.call(this);
+    };
+    try {
+      function Harness() {
+        const [open, setOpen] = useState(true);
+        return open ? (
+          <RenameThreadModal
+            title="Auth migration"
+            returnFocus={opener}
+            onSave={vi.fn()}
+            onCancel={() => setOpen(false)}
+          />
+        ) : null;
+      }
+      render(<Harness />);
+      expect(screen.getByLabelText("Name")).toHaveFocus();
+      await user.keyboard("{Escape}");
+      expect(opener).toHaveFocus();
+    } finally {
+      HTMLInputElement.prototype.select = original;
+      opener.remove();
+    }
+  });
+
+  it("returns focus to the named opener from the delete confirmation", async () => {
+    const user = userEvent.setup();
+    const opener = document.createElement("button");
+    document.body.appendChild(opener);
+    try {
+      function Harness() {
+        const [open, setOpen] = useState(true);
+        return open ? (
+          <ConfirmDeleteDialog
+            title="Auth migration"
+            returnFocus={opener}
+            onConfirm={vi.fn()}
+            onCancel={() => setOpen(false)}
+          />
+        ) : null;
+      }
+      render(<Harness />);
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(opener).toHaveFocus();
+    } finally {
+      opener.remove();
+    }
   });
 });
 

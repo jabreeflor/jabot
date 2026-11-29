@@ -175,7 +175,11 @@ describe("BotStrip", () => {
         clientY: 55,
       });
       expect(prevented).toBe(true);
-      expect(onBotMenu).toHaveBeenCalledWith(ALPHA, { x: 40, y: 55 });
+      expect(onBotMenu).toHaveBeenCalledWith(
+        ALPHA,
+        { x: 40, y: 55 },
+        row("alpha"),
+      );
     });
 
     it("a keyboard-raised contextmenu anchors to the row", () => {
@@ -183,7 +187,11 @@ describe("BotStrip", () => {
       row("alpha").getBoundingClientRect = () =>
         ({ left: 10, bottom: 100 }) as DOMRect;
       fireEvent.contextMenu(row("alpha"), { clientX: 0, clientY: 0 });
-      expect(onBotMenu).toHaveBeenCalledWith(ALPHA, { x: 22, y: 96 });
+      expect(onBotMenu).toHaveBeenCalledWith(
+        ALPHA,
+        { x: 22, y: 96 },
+        row("alpha"),
+      );
     });
 
     it("the Menu key and Shift+F10 open it at the row", () => {
@@ -193,7 +201,12 @@ describe("BotStrip", () => {
       fireEvent.keyDown(row("alpha"), { key: "ContextMenu" });
       fireEvent.keyDown(row("alpha"), { key: "F10", shiftKey: true });
       expect(onBotMenu).toHaveBeenCalledTimes(2);
-      expect(onBotMenu).toHaveBeenLastCalledWith(ALPHA, { x: 12, y: 46 });
+      // The row rides along so focus can return to it (JAB-001).
+      expect(onBotMenu).toHaveBeenLastCalledWith(
+        ALPHA,
+        { x: 12, y: 46 },
+        row("alpha"),
+      );
     });
 
     it("other keys do nothing", () => {
@@ -303,10 +316,11 @@ describe("FolderList menus and unread", () => {
     expect(
       fireEvent.contextMenu(rowFor("a"), { clientX: 70, clientY: 80 }),
     ).toBe(false);
-    expect(onThreadMenu).toHaveBeenCalledWith(FOLDERS[0].threads[0], {
-      x: 70,
-      y: 80,
-    });
+    expect(onThreadMenu).toHaveBeenCalledWith(
+      FOLDERS[0].threads[0],
+      { x: 70, y: 80 },
+      rowFor("a"),
+    );
   });
 
   it("anchors a zero-coordinate contextmenu to the row's rectangle", () => {
@@ -314,10 +328,11 @@ describe("FolderList menus and unread", () => {
     rowFor("b").getBoundingClientRect = () =>
       ({ left: 30, bottom: 120 }) as DOMRect;
     fireEvent.contextMenu(rowFor("b"), { clientX: 0, clientY: 0 });
-    expect(onThreadMenu).toHaveBeenCalledWith(FOLDERS[0].threads[1], {
-      x: 42,
-      y: 116,
-    });
+    expect(onThreadMenu).toHaveBeenCalledWith(
+      FOLDERS[0].threads[1],
+      { x: 42, y: 116 },
+      rowFor("b"),
+    );
   });
 
   it("opens from the keyboard with the Menu key and Shift+F10", () => {
@@ -327,10 +342,12 @@ describe("FolderList menus and unread", () => {
     fireEvent.keyDown(rowFor("a"), { key: "ContextMenu" });
     fireEvent.keyDown(rowFor("a"), { key: "F10", shiftKey: true });
     expect(onThreadMenu).toHaveBeenCalledTimes(2);
-    expect(onThreadMenu).toHaveBeenLastCalledWith(FOLDERS[0].threads[0], {
-      x: 12,
-      y: 16,
-    });
+    // The row rides along so focus can return to it (JAB-001).
+    expect(onThreadMenu).toHaveBeenLastCalledWith(
+      FOLDERS[0].threads[0],
+      { x: 12, y: 16 },
+      rowFor("a"),
+    );
   });
 
   it("ignores other keys", () => {

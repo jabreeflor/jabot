@@ -121,6 +121,7 @@ export function ContextMenu({
   entries,
   onClose,
   className,
+  returnFocus,
 }: {
   /** Names what the menu is about — the thread or the bot — for a screen
       reader, so a mis-aimed right-click is obvious before anything is picked. */
@@ -129,6 +130,10 @@ export function ContextMenu({
   entries: readonly MenuEntry[];
   onClose: () => void;
   className?: string;
+  /** The row the menu was raised from. A right-click does not focus the
+      row, so `document.activeElement` at open is not a reliable opener;
+      the caller passes the element explicitly (JAB-001). */
+  returnFocus?: HTMLElement | null;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [placed, setPlaced] = useState<{ left: number; top: number }>(() => {
@@ -156,9 +161,10 @@ export function ContextMenu({
   // Focus in on open, and back out to the opener on close.
   useEffect(() => {
     const opener =
-      document.activeElement instanceof HTMLElement
+      returnFocus ??
+      (document.activeElement instanceof HTMLElement
         ? document.activeElement
-        : null;
+        : null);
     const menu = menuRef.current;
     menu
       ?.querySelector<HTMLElement>('[role="menuitem"]:not([aria-disabled])')
@@ -174,6 +180,8 @@ export function ContextMenu({
         (menu?.contains(active) ?? false);
       if (lost && opener?.isConnected) opener.focus();
     };
+    // Focus moves in once, on open; the opener is fixed for the menu's life.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {

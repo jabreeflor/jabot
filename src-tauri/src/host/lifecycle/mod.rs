@@ -320,9 +320,10 @@ impl HostSession {
     }
 
     /// Mark one thread read without opening it (JAB-002): its unread
-    /// `inbox_events`, plus whatever synthesized bell rows the renderer
-    /// names, in one transaction. Unlike `thread/reopen` it moves nothing —
-    /// a resurfaced row stays where it is, it just stops asking.
+    /// `inbox_events`, its open asks, and whichever synthesized bell rows the
+    /// renderer names *that the store can prove belong to this thread*, in
+    /// one transaction. Unlike `thread/reopen` it moves nothing — a resurfaced
+    /// row stays where it is, it just stops asking.
     pub fn thread_mark_read(
         &mut self,
         params: ThreadMarkReadParams,
@@ -338,9 +339,16 @@ impl HostSession {
             .iter()
             .map(|id| id.trim())
             .collect();
+        let asks: Vec<String> = self
+            .open_asks()?
+            .into_iter()
+            .filter(|(_, thread)| *thread == live.id)
+            .map(|(request, _)| request)
+            .collect();
+        let asks: Vec<&str> = asks.iter().map(String::as_str).collect();
         let store = self.store_or_err()?;
         let updated = store
-            .mark_thread_read(&live.id, &extra)
+            .mark_thread_read(&live.id, &extra, &asks)
             .map_err(store_error)?;
         let unread = store.count_unread_inbox(None).map_err(store_error)?;
         Ok(super::protocol::methods::InboxMarkReadResult { updated, unread })
@@ -541,6 +549,21 @@ impl HostSession {
         let rows = store
             .list_inbox_events(limit, include_dismissed)
             .map_err(store_error)?;
+        // The page is history; unread cards are debts, and every one of them
+        // is returned however far back it sits. Otherwise a thread whose only
+        // unread card fell off the page loses its dot, its Mark as read, and
+        // its place in the bell's count (JAB-002). Everything past the page is
+        // older than everything on it, so appending keeps newest-first.
+        let mut rows = rows;
+        let paged: std::collections::HashSet<String> =
+            rows.iter().map(|row| row.id.clone()).collect();
+        rows.extend(
+            store
+                .list_unread_inbox_events()
+                .map_err(store_error)?
+                .into_iter()
+                .filter(|row| !paged.contains(&row.id)),
+        );
         let mut events = Vec::with_capacity(rows.len());
         for row in rows {
             let thread = store.get_thread(&row.thread_id).map_err(store_error)?;
@@ -568,11 +591,17 @@ impl HostSession {
         let store = self.store_or_err()?;
         let unread = store.count_unread_inbox(None).map_err(store_error)?;
         let read_ids = store.list_notification_reads().map_err(store_error)?;
+        let thread_bots = store
+            .thread_bot_owners()
+            .map_err(store_error)?
+            .into_iter()
+            .collect();
         Ok(InboxListResult {
             events,
             sleeping,
             unread,
             read_ids,
+            thread_bots,
         })
     }
 
@@ -2192,8 +2221,27 @@ mod tests {
         assert!(matches!(read, RpcError::ThreadNotFound(_)), "{read:?}");
     }
 
-    /// JAB-002: one thread's cards and the bell rows the renderer names clear
-    /// together, and nobody else's do.
+    fn ask_on(session: &HostSession, id: &str, thread: &str) {
+        session
+            .store_or_err()
+            .unwrap()
+            .insert_permission_request(&store::NewPermissionRequest {
+                id: id.into(),
+                thread_id: thread.into(),
+                run_id: None,
+                kind: Some("execute".into()),
+                title: "Run a command".into(),
+                subject_json: "{}".into(),
+                options_json: "[]".into(),
+                ask: "permission".into(),
+                method: None,
+            })
+            .unwrap();
+    }
+
+    /// JAB-002: one thread's cards and its open asks clear together, and
+    /// nobody else's do — not even when the renderer names another thread's
+    /// card or ask, as a grouped bell row can.
     #[test]
     fn thread_mark_read_clears_only_that_thread_and_its_named_bell_rows() {
         let (mut session, _dir) = session();
@@ -2205,14 +2253,20 @@ mod tests {
                 .insert_inbox_event(thread, None, "done", "Finished", "All green", None)
                 .unwrap();
         }
+        let sibling_card = store
+            .insert_inbox_event("t-sibling", None, "pr", "PR #9", "Red", None)
+            .unwrap();
+        // The renderer never names this one: the host finds it itself.
+        ask_on(&session, "req-perm-mine", "t-mine");
+        ask_on(&session, "req-perm-sibling", "t-sibling");
 
         let result = session
             .thread_mark_read(ThreadMarkReadParams {
                 thread_id: "t-mine".into(),
-                notification_ids: Some(vec!["req-perm-mine".into()]),
+                notification_ids: Some(vec![sibling_card.id.clone(), "req-perm-sibling".into()]),
             })
             .unwrap();
-        // Two cards plus one synthesized row.
+        // Two cards plus the thread's own open ask.
         assert_eq!(result.updated, 3);
 
         let listed = session.inbox_list(InboxListParams::default()).unwrap();
@@ -2225,15 +2279,61 @@ mod tests {
             );
         }
         assert!(listed.read_ids.contains(&"req-perm-mine".to_string()));
+        assert!(!listed.read_ids.contains(&"req-perm-sibling".to_string()));
 
         // Doing it again writes nothing: there is nothing left to clear.
         let again = session
             .thread_mark_read(ThreadMarkReadParams {
                 thread_id: "t-mine".into(),
-                notification_ids: Some(vec!["req-perm-mine".into()]),
+                notification_ids: None,
             })
             .unwrap();
         assert_eq!(again.updated, 0);
+    }
+
+    /// JAB-002: an unread card older than the 100-row page still comes back
+    /// from `inbox/list`, so its thread keeps its dot; and every live bot
+    /// thread's owner is listed, not only those the page mentions.
+    #[test]
+    fn inbox_list_returns_every_unread_card_and_every_thread_owner() {
+        let (mut session, _dir) = session();
+        open(&mut session, "t-old");
+        open(&mut session, "t-busy");
+        let store = session.store_or_err().unwrap();
+        let old = store
+            .insert_inbox_event("t-old", None, "done", "Old finished", "", None)
+            .unwrap();
+        for n in 0..120 {
+            let event = store
+                .insert_inbox_event("t-busy", None, "done", &format!("Busy {n}"), "", None)
+                .unwrap();
+            store.mark_inbox_event_read(&event.id).unwrap();
+        }
+        store
+            .insert_thread(&NewThread {
+                id: "t-standing".into(),
+                folder_id: None,
+                bot_id: Some("bot-recruiter".into()),
+                harness_id: "claude".into(),
+                cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+                runtime_json: r#"{"command":"claude-agent-acp","args":[],"env":{}}"#.into(),
+                title: "Recruiter".into(),
+                fold_policy: "default".into(),
+                worktree_path: None,
+                repo: Default::default(),
+            })
+            .unwrap();
+
+        let listed = session.inbox_list(InboxListParams::default()).unwrap();
+        assert_eq!(listed.events.len(), 101);
+        assert_eq!(
+            listed.events.last().map(|e| e.id.as_str()),
+            Some(old.id.as_str())
+        );
+        assert_eq!(
+            listed.thread_bots.get("t-standing").map(String::as_str),
+            Some("bot-recruiter")
+        );
     }
 
     /// JAB-004: an archived thread leaves the sidebar but not the store — a

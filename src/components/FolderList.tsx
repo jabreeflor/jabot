@@ -51,7 +51,13 @@ export function FolderList({
   /** Open this folder's settings (#16). Absent before a host has answered:
       there is nothing to edit about a fixture. */
   onFolderSettings?: (folderId: string) => void;
-  onThreadMenu: (thread: ThreadSummary, position: MenuPosition) => void;
+  onThreadMenu: (
+    thread: ThreadSummary,
+    position: MenuPosition,
+    /** The row the menu was raised from — carried through to whatever the
+        menu opens, so focus can go back to it (JAB-001). */
+    opener?: HTMLElement,
+  ) => void;
 }) {
   const [collapsed, setCollapsed] = useState<readonly string[]>([]);
   const selectedThreadId =
@@ -147,7 +153,13 @@ function ThreadRow({
   unread: boolean;
   menuOpen: boolean;
   onSelect: (threadId: string) => void;
-  onMenu: (thread: ThreadSummary, position: MenuPosition) => void;
+  onMenu: (
+    thread: ThreadSummary,
+    position: MenuPosition,
+    /** The row the menu was raised from — carried through to whatever the
+        menu opens, so focus can go back to it (JAB-001). */
+    opener?: HTMLElement,
+  ) => void;
 }) {
   const status = threadStatus(thread);
   const className = [
@@ -170,12 +182,12 @@ function ThreadRow({
       onClick={() => onSelect(thread.id)}
       onContextMenu={(event) => {
         event.preventDefault();
-        onMenu(thread, menuPositionFrom(event));
+        onMenu(thread, menuPositionFrom(event), event.currentTarget);
       }}
       onKeyDown={(event) => {
         if (!isMenuKey(event)) return;
         event.preventDefault();
-        onMenu(thread, anchorFor(event.currentTarget));
+        onMenu(thread, anchorFor(event.currentTarget), event.currentTarget);
       }}
     >
       <Sparkle tone={status.tone} title={status.label} seed={thread.id} />

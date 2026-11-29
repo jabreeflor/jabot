@@ -177,13 +177,43 @@ impl HostSession {
         // And one for every chat row's second line, for the same reason (#6:
         // a face is a conversation, and a conversation says what it is about).
         let previews = self.crew_store()?.bot_previews().map_err(internal)?;
+        // "Mark all bot threads as read (N)" counts *threads*: two cards on one
+        // thread are one, and an unread ask on a standing thread is one even
+        // though `inbox_events` holds no card for it (JAB-007).
+        let mut unread_threads = self
+            .crew_store()?
+            .unread_threads_by_bot()
+            .map_err(internal)?;
+        let owners = self.crew_store()?.thread_bot_owners().map_err(internal)?;
+        let read: std::collections::HashSet<String> = self
+            .crew_store()?
+            .list_notification_reads()
+            .map_err(internal)?
+            .into_iter()
+            .collect();
+        for (request, thread) in self.open_asks()? {
+            if read.contains(&request) {
+                continue;
+            }
+            if let Some(bot) = owners.get(&thread) {
+                unread_threads
+                    .entry(bot.clone())
+                    .or_default()
+                    .insert(thread);
+            }
+        }
         let bots = rows
             .into_iter()
             .map(|row| {
                 self.ensure_memory(&row);
                 let waiting = unread.get(&row.id).copied().unwrap_or(0);
                 let preview = previews.get(&row.id).cloned();
-                self.bot_view(row, waiting, preview)
+                let threads = unread_threads
+                    .get(&row.id)
+                    .map_or(0, |set| set.len() as i64);
+                let mut view = self.bot_view(row, waiting, preview);
+                view.unread_threads = threads;
+                view
             })
             .collect();
         Ok(CrewListResult {
@@ -390,10 +420,25 @@ impl HostSession {
         &mut self,
         params: BotMarkReadParams,
     ) -> Result<InboxMarkReadResult, RpcError> {
-        let store = self.crew_store()?;
-        if store.get_bot(&params.bot_id).map_err(internal)?.is_none() {
+        if self
+            .crew_store()?
+            .get_bot(&params.bot_id)
+            .map_err(internal)?
+            .is_none()
+        {
             return Err(bot_not_found(&params.bot_id));
         }
+        // Open asks on this bot's threads are cleared on the host's word, not
+        // the renderer's: a standing thread has no folder, so the renderer
+        // may not know whose it is (JAB-007).
+        let owners = self.crew_store()?.thread_bot_owners().map_err(internal)?;
+        let asks: Vec<String> = self
+            .open_asks()?
+            .into_iter()
+            .filter(|(_, thread)| owners.get(thread) == Some(&params.bot_id))
+            .map(|(request, _)| request)
+            .collect();
+        let asks: Vec<&str> = asks.iter().map(String::as_str).collect();
         let extra: Vec<&str> = params
             .notification_ids
             .as_deref()
@@ -401,8 +446,9 @@ impl HostSession {
             .iter()
             .map(|id| id.trim())
             .collect();
+        let store = self.crew_store()?;
         let updated = store
-            .mark_bot_read(&params.bot_id, &extra)
+            .mark_bot_read(&params.bot_id, &extra, &asks)
             .map_err(store_error)?;
         let unread = store.count_unread_inbox(None).map_err(internal)?;
         Ok(InboxMarkReadResult { updated, unread })
@@ -453,6 +499,9 @@ impl HostSession {
             sort_order: row.sort_order,
             pinned_order: row.pinned_order,
             unread,
+            // Filled in by `crew/list`, the one reader that draws the menu
+            // count; a single-row answer has no business computing it.
+            unread_threads: 0,
             preview,
             created_at: row.created_at,
             updated_at: row.updated_at,
@@ -1449,25 +1498,54 @@ mod tests {
                 )
                 .unwrap();
         }
+        // A second card on Writer's code thread: still one *thread*.
+        store
+            .insert_inbox_event("t-writer-code", None, "pr", "PR #4", "Red", None)
+            .unwrap();
+        // An ask on Writer's folderless standing thread — the renderer has no
+        // folder row to learn the owner from, so it will not name it — and
+        // one on Scout's, which it names by mistake.
+        let ask = |id: &str, thread: &str| crate::host::store::NewPermissionRequest {
+            id: id.into(),
+            thread_id: thread.into(),
+            run_id: None,
+            kind: Some("execute".into()),
+            title: "Run a command".into(),
+            subject_json: "{}".into(),
+            options_json: "[]".into(),
+            ask: "permission".into(),
+            method: None,
+        };
+        store
+            .insert_permission_request(&ask("req-writer-ask", &threads[0]))
+            .unwrap();
+        store
+            .insert_permission_request(&ask("req-scout-ask", &threads[1]))
+            .unwrap();
         let crew = bots(&mut session);
-        assert_eq!(find(&crew, "Writer")["unread"], json!(2));
+        assert_eq!(find(&crew, "Writer")["unread"], json!(3));
+        // Cards: 3 on two threads; the ask's thread is one of them.
+        assert_eq!(find(&crew, "Writer")["unreadThreads"], json!(2));
         assert_eq!(find(&crew, "Scout")["unread"], json!(1));
+        assert_eq!(find(&crew, "Scout")["unreadThreads"], json!(1));
 
         let result = ok(
             &mut session,
             BOT_MARK_READ,
-            json!({ "botId": writer, "notificationIds": ["req-writer-ask"] }),
+            json!({ "botId": writer, "notificationIds": ["req-scout-ask"] }),
         );
-        assert_eq!(result["updated"], json!(3));
+        // Three cards plus Writer's own ask; Scout's ask is refused.
+        assert_eq!(result["updated"], json!(4));
         assert_eq!(result["unread"], json!(1));
         let crew = bots(&mut session);
         assert_eq!(find(&crew, "Writer")["unread"], json!(0));
+        assert_eq!(find(&crew, "Writer")["unreadThreads"], json!(0));
         assert_eq!(find(&crew, "Scout")["unread"], json!(1));
         let inbox = ok(&mut session, INBOX_LIST, json!({}));
-        assert!(inbox["readIds"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("req-writer-ask")));
+        let read_ids = inbox["readIds"].as_array().unwrap();
+        assert!(read_ids.contains(&json!("req-writer-ask")));
+        assert!(!read_ids.contains(&json!("req-scout-ask")));
+        assert_eq!(inbox["threadBots"][&threads[0]], json!(writer));
 
         let missing = err(&mut session, BOT_MARK_READ, json!({ "botId": "nobody" }));
         assert!(missing.message.contains("no such bot"), "{:?}", missing);

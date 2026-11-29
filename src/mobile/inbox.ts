@@ -211,12 +211,48 @@ export function interactionCard(
   };
 }
 
+/**
+ * The words a resurface card puts after the thread's name — the host's
+ * `resurface::card_title`, mirrored so the card can be re-titled from the
+ * thread's *current* name (JAB-003).
+ */
+const RESURFACE_SUFFIX: Readonly<Record<string, string>> = {
+  done: "finished",
+  failed: "failed",
+  stuck: "has gone quiet",
+  needs_you: "needs a call",
+};
+
+/**
+ * What a card is called.
+ *
+ * A resurface card is named after its thread ("Old finished"), and the host
+ * stores that sentence when the card is written. Rename the thread and the
+ * stored sentence is stale, so a card whose title was *derived from the
+ * thread* is re-derived from the current `threadTitle`. Only those: a
+ * scheduled run is named after its schedule (`payload.source = "schedule"`),
+ * a PR card after its pull request, and an away-log entry after what was
+ * allowed — their stored titles are not about the thread's name at all.
+ */
+export function eventTitle(event: InboxEventView): string {
+  const payload = record(event.payload);
+  const reason = text(payload?.reason);
+  const suffix = reason ? RESURFACE_SUFFIX[reason] : undefined;
+  const threadDerived =
+    suffix !== undefined &&
+    event.kind !== "pr" &&
+    payload?.source !== "schedule" &&
+    text(event.threadTitle) !== undefined;
+  if (threadDerived) return `${event.threadTitle.trim()} ${suffix}`;
+  return event.title || event.threadTitle;
+}
+
 function eventCard(event: InboxEventView): MobileCard {
   const kind = kindOf(event.kind);
   return {
     id: event.id,
     threadId: event.threadId,
-    title: event.title || event.threadTitle,
+    title: eventTitle(event),
     summary: event.summary,
     kind,
     tag: inboxTag(kind),

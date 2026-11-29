@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { HostClient, HostRpcError } from "../../src/host/client";
 import type { ThreadStateResult } from "../../src/host/protocol";
+import { eventTitle } from "../../src/mobile/inbox";
 import { fakeAcpRuntime, HostdProcess } from "../support/hostd";
 
 const running: HostdProcess[] = [];
@@ -93,13 +94,17 @@ describe("thread context menu over the host protocol", () => {
     const { client } = first;
     await resurfaced(client, folder.folderId, folder.cwd, "t-a", "Auth");
     await resurfaced(client, folder.folderId, folder.cwd, "t-b", "Billing");
-    expect((await client.inbox()).unread).toBe(2);
+    const listed = await client.inbox();
+    expect(listed.unread).toBe(2);
+    const siblingCard = listed.events.find((e) => e.threadId === "t-b")!.id;
 
+    // A grouped bell row can name another thread's card, and an id no row
+    // the host minted. Neither is this thread's, so neither is cleared.
     const read = await client.markThreadRead({
       threadId: "t-a",
-      notificationIds: ["req-synth-a"],
+      notificationIds: [siblingCard, "req-synth-a"],
     });
-    expect(read.updated).toBe(2); // one card + one synthesized bell row
+    expect(read.updated).toBe(1); // t-a's own card, nothing else
     expect(read.unread).toBe(1);
     expect((await client.threadState({ threadId: "t-a" })).unread).toBe(0);
     // The sibling's card is still owed.
@@ -125,14 +130,18 @@ describe("thread context menu over the host protocol", () => {
     const second = await restart(first, dataDir);
     const inbox = await second.client.inbox();
     expect(inbox.unread).toBe(1);
-    expect(inbox.readIds).toContain("req-synth-a");
+    expect(inbox.readIds ?? []).not.toContain("req-synth-a");
+    expect(inbox.events.find((e) => e.id === siblingCard)?.readAt).toBeFalsy();
     const { folders } = await second.client.listFolders();
     const titles = folders.flatMap((f) => f.threads.map((t) => t.title));
     expect(titles).toContain("Ship OAuth");
     // The bell row quotes the new title too.
-    expect(
-      inbox.events.find((event) => event.threadId === "t-a")?.threadTitle,
-    ).toBe("Ship OAuth");
+    const card = inbox.events.find((event) => event.threadId === "t-a")!;
+    expect(card.threadTitle).toBe("Ship OAuth");
+    // …and the row the bell draws says the new name, not the stored
+    // "Auth finished" (JAB-003).
+    expect(card.title).toBe("Auth finished");
+    expect(eventTitle(card)).toBe("Ship OAuth finished");
   });
 
   it("keeps an archived thread in the store and deletes only the target", async () => {
@@ -262,6 +271,17 @@ describe("bot context menu over the host protocol", () => {
 
     const before = await client.listCrew();
     expect(before.bots.find((b) => b.botId === grok.botId)?.unread).toBe(2);
+    // Two cards, two threads; each thread counted once (JAB-007).
+    expect(before.bots.find((b) => b.botId === grok.botId)?.unreadThreads).toBe(
+      2,
+    );
+    expect(
+      before.bots.find((b) => b.botId === scout.botId)?.unreadThreads,
+    ).toBe(1);
+    // Every bot thread's owner, whatever page the cards are on.
+    const owners = (await client.inbox()).threadBots ?? {};
+    expect(owners["t-g1"]).toBe(grok.botId);
+    expect(owners["t-s1"]).toBe(scout.botId);
 
     const swept = await client.markBotRead({ botId: grok.botId });
     expect(swept.updated).toBe(2);

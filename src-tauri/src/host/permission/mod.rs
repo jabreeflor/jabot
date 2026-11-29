@@ -396,6 +396,31 @@ impl HostSession {
         Ok(connected.to_string())
     }
 
+    /// Every open ask — permission, question or plan, live or left behind by
+    /// a previous host — as `(request id, thread id)` (JAB-002, JAB-007).
+    ///
+    /// What the scoped mark-read calls clear on the host's own authority: an
+    /// ask on a bot's standing thread is that bot's whether or not the
+    /// renderer knew which bot the thread belongs to.
+    pub(crate) fn open_asks(&self) -> Result<Vec<(String, String)>, RpcError> {
+        let mut asks: Vec<(String, String)> = self
+            .pending_permissions
+            .iter()
+            .map(|(request_id, pending)| (request_id.clone(), pending.thread_id.clone()))
+            .collect();
+        if let Some(store) = self.store.as_ref() {
+            let rows = store
+                .list_open_permission_requests(None)
+                .map_err(|err| RpcError::Internal(err.to_string()))?;
+            for row in rows {
+                if !self.pending_permissions.contains_key(&row.id) {
+                    asks.push((row.id, row.thread_id));
+                }
+            }
+        }
+        Ok(asks)
+    }
+
     /// Every ask still waiting on a human, oldest first — the live ones and
     /// the ones a previous host left behind, in one list.
     ///

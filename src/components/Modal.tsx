@@ -19,6 +19,7 @@ export function Modal({
   describedBy,
   className,
   initialFocus,
+  returnFocus,
 }: {
   title: string;
   onClose: () => void;
@@ -31,6 +32,13 @@ export function Modal({
   /** Selector for the control to focus on open, when it should not be the
       first one — Cancel, say, on a dialog whose first button deletes. */
   initialFocus?: string;
+  /** Where focus goes when the modal closes. Without it, the modal returns
+      focus to whatever was focused when it mounted — which is the wrong
+      answer when a field inside it focused itself first (a Rename input
+      that selects its text does, in Chromium) or when the control that
+      opened it was a menu item that is already gone. Pass the element the
+      gesture began on (JAB-001). */
+  returnFocus?: HTMLElement | null;
 }) {
   const headingId = useId();
   const modalRef = useRef<HTMLDivElement>(null);
@@ -39,9 +47,12 @@ export function Modal({
     const modal = modalRef.current;
     if (!modal) return;
     const previous =
-      document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : null;
+      returnFocus !== undefined
+        ? returnFocus
+        : document.activeElement instanceof HTMLElement &&
+            !modal.contains(document.activeElement)
+          ? document.activeElement
+          : null;
     (
       (initialFocus && modal.querySelector<HTMLElement>(initialFocus)) ||
       modal.querySelector<HTMLElement>(FOCUSABLE)

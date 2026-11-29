@@ -84,6 +84,9 @@ export interface HostInbox {
   unread: number | null;
   /** Non-`inbox_events` notification IDs persisted as read on the host (JAB-012). */
   readIds: ReadonlySet<string>;
+  /** Owning bot per live bot thread, from the host (JAB-007). Complete, unlike
+      the `botId` on whichever cards happen to be loaded. */
+  threadBots: ReadonlyMap<string, string>;
   /** Why the last load failed, for the pane that would otherwise look empty. */
   error: string | null;
   loading: boolean;
@@ -385,15 +388,21 @@ export function useInbox(
             : { threadId },
         );
         const now = new Date().toISOString();
-        const marked = new Set(extra);
         setSnapshot((prev) => {
           if (!prev) return prev;
+          // Only ids that are not another thread's card: the host refuses
+          // those, and drawing them read meanwhile would be a lie (JAB-002).
+          const foreign = new Set(
+            prev.cards
+              .filter((card) => card.threadId !== threadId)
+              .map((card) => card.id),
+          );
           const nextReadIds = new Set(prev.readIds);
-          for (const id of extra) nextReadIds.add(id);
+          for (const id of extra) if (!foreign.has(id)) nextReadIds.add(id);
           return {
             ...prev,
             cards: prev.cards.map((card) =>
-              (card.threadId === threadId || marked.has(card.id)) &&
+              card.threadId === threadId &&
               !card.readAt &&
               card.section !== "sleeping"
                 ? { ...card, readAt: now }
@@ -425,11 +434,16 @@ export function useInbox(
     () => snapshot?.readIds ?? EMPTY_READ_IDS,
     [snapshot],
   );
+  const threadBots = useMemo(
+    () => snapshot?.threadBots ?? EMPTY_OWNERS,
+    [snapshot],
+  );
 
   return {
     cards,
     unread: snapshot?.unread ?? null,
     readIds,
+    threadBots,
     error,
     loading,
     reload,
@@ -444,6 +458,7 @@ export function useInbox(
 }
 
 const EMPTY_READ_IDS: ReadonlySet<string> = new Set();
+const EMPTY_OWNERS: ReadonlyMap<string, string> = new Map();
 
 /** The notifications that change what the Inbox says. */
 const LIVE: readonly string[] = [
@@ -460,6 +475,8 @@ interface Snapshot {
   unread: number;
   /** Non-`inbox_events` notification IDs persisted as read on the host. */
   readIds: ReadonlySet<string>;
+  /** Thread id to owning bot id, for every live bot thread. */
+  threadBots: ReadonlyMap<string, string>;
   /** Per thread, so a card knows whether opening it is a reopen. */
   states: Map<string, ThreadOverlayState>;
   /** Per event id, for the journey line a card expands onto. */
@@ -484,6 +501,7 @@ async function load(client: HostClient): Promise<Snapshot> {
     cards: [...projection.needs, ...projection.done, ...projection.sleeping],
     unread: projection.unread,
     readIds: new Set(listed.readIds ?? []),
+    threadBots: new Map(Object.entries(listed.threadBots ?? {})),
     states,
     events,
   };

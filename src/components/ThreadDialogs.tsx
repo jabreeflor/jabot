@@ -25,12 +25,21 @@ export const THREAD_TITLE_MAX = 200;
 export function RenameThreadModal({
   title,
   error,
+  pending = false,
+  returnFocus,
   onSave,
   onCancel,
 }: {
   title: string;
   /** What the host said, when it refused the last save. */
   error?: string | null;
+  /** A save is in flight. Save holds still so a second Enter or click
+      cannot send the same rename twice (JAB-003). */
+  pending?: boolean;
+  /** The sidebar row the Rename item was picked for. Focus goes back to it
+      on Escape, Cancel, or Save (JAB-001) — the input focuses and selects
+      itself on mount, so the modal cannot learn the opener on its own. */
+  returnFocus?: HTMLElement | null;
   /** Resolves when saved; the card closes from the caller. */
   onSave: (title: string) => void;
   onCancel: () => void;
@@ -50,6 +59,7 @@ export function RenameThreadModal({
 
   function submit(event: FormEvent) {
     event.preventDefault();
+    if (pending) return;
     setTouched(true);
     if (invalid) return;
     if (trimmed === title.trim()) {
@@ -61,7 +71,12 @@ export function RenameThreadModal({
   }
 
   return (
-    <Modal title="Rename thread" onClose={onCancel} className="rename-modal">
+    <Modal
+      title="Rename thread"
+      onClose={onCancel}
+      className="rename-modal"
+      returnFocus={returnFocus}
+    >
       <form onSubmit={submit} noValidate>
         <label className="mlab" htmlFor={inputId}>
           Name
@@ -100,9 +115,10 @@ export function RenameThreadModal({
           <button
             type="submit"
             className="btn primary"
-            disabled={Boolean(invalid)}
+            disabled={Boolean(invalid) || pending}
+            aria-busy={pending || undefined}
           >
-            Save
+            {pending ? "Saving…" : "Save"}
           </button>
         </div>
       </form>
@@ -114,6 +130,7 @@ export function ConfirmDeleteDialog({
   title,
   busy = false,
   error,
+  returnFocus,
   onConfirm,
   onCancel,
 }: {
@@ -121,6 +138,8 @@ export function ConfirmDeleteDialog({
   /** The delete is in flight: both buttons hold still. */
   busy?: boolean;
   error?: string | null;
+  /** The sidebar row the Delete item was picked for (JAB-001). */
+  returnFocus?: HTMLElement | null;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -132,6 +151,7 @@ export function ConfirmDeleteDialog({
       describedBy={bodyId}
       className="confirm-modal"
       initialFocus="[data-confirm-cancel]"
+      returnFocus={returnFocus}
       onClose={busy ? () => undefined : onCancel}
     >
       <p className="confirm-body" id={bodyId}>

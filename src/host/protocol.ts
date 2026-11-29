@@ -850,6 +850,10 @@ export interface InboxListResult {
   unread: number;
   /** Stable IDs of non-`inbox_events` notifications persisted as read (JAB-012). */
   readIds?: string[];
+  /** Owning bot for every live bot thread, keyed by thread id (JAB-007).
+      Complete, so an ask on a folderless standing thread still resolves to
+      its bot. Absent from an older host. */
+  threadBots?: Record<string, string>;
 }
 
 /** Which tier of the catalog a card came from (#13): compiled-in card,
@@ -1222,6 +1226,11 @@ export interface BotView {
       grouped by bot, so the two readings cannot disagree. `crew/create` and
       `crew/update` answer 0. */
   unread: number;
+  /** Distinct threads with something unread — cards or open asks — that this
+      bot owns: the `(N)` in "Mark all bot threads as read (N)" (JAB-007).
+      `unread` counts cards, so two on one thread would read as two. Only
+      `crew/list` fills it; absent from an older host. */
+  unreadThreads?: number;
   /** The last thing said in this bot's standing thread, as one line — the
       second line of its sidebar chat row. Absent for a bot nobody has talked
       to yet, and absent from an older host, which reads the same: the row

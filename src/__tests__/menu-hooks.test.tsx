@@ -52,9 +52,12 @@ function botView(id: string, overrides: Partial<BotView> = {}): BotView {
 }
 
 describe("botRow", () => {
-  it("carries the unread count and pin slot from the host", () => {
-    const row = botRow(botView("a", { unread: 3, pinnedOrder: 2 }));
-    expect(row).toMatchObject({ unread: true, unreadCount: 3, pinnedOrder: 2 });
+  it("carries the unread thread count and pin slot from the host", () => {
+    // Three cards on two threads: the menu counts threads (JAB-007).
+    const row = botRow(
+      botView("a", { unread: 3, unreadThreads: 2, pinnedOrder: 2 }),
+    );
+    expect(row).toMatchObject({ unread: true, unreadCount: 2, pinnedOrder: 2 });
   });
 
   it("reads zero, missing and absent fields as read and unpinned", () => {
@@ -434,14 +437,24 @@ describe("useInbox thread reads", () => {
     const client = stub();
     const { result } = await loaded(client);
     await act(async () => {
-      await result.current.markThreadRead("t-a", [" ev-b ", " "]);
+      await result.current.markThreadRead("t-a", [" pr:pr-7 ", " "]);
     });
     expect(client.markThreadRead).toHaveBeenCalledWith({
       threadId: "t-a",
-      notificationIds: ["ev-b"],
+      notificationIds: ["pr:pr-7"],
     });
-    expect(readAt(result.current.cards, "t-b")).toEqual(expect.any(String));
-    expect(result.current.readIds.has("ev-b")).toBe(true);
+    expect(result.current.readIds.has("pr:pr-7")).toBe(true);
+  });
+
+  it("never draws another thread's card read, even when it is named (JAB-002)", async () => {
+    const client = stub();
+    const { result } = await loaded(client);
+    await act(async () => {
+      await result.current.markThreadRead("t-a", ["ev-b"]);
+    });
+    // The host refuses it; the redraw does not pretend otherwise.
+    expect(readAt(result.current.cards, "t-b")).toBeNull();
+    expect(result.current.readIds.has("ev-b")).toBe(false);
   });
 
   it("leaves a sleeping card unread even when its thread is named", async () => {

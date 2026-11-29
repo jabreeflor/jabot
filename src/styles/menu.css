@@ -11,6 +11,23 @@
  */
 
 :root {
+  /* Delete's text, its accelerator, the tint behind it when highlighted, and
+     every other item's accelerator. Each foreground clears WCAG AA (4.5:1)
+     on both the menu card and its own highlight — measured, not eyeballed:
+
+       dark   label #f2867b  6.33 rest · 5.54 hover/focus
+              key   #f07c71  5.85 rest · 5.12 hover/focus
+              other key #a1a1a7  6.10 rest · 4.90 hover/focus
+       light  label #b0281f  5.98 rest · 5.17 hover/focus
+              key   #b23a30  5.35 rest · 4.62 hover/focus
+              other key #616166  5.55 rest · 5.17 hover/focus
+
+     The tint is a 10% wash of the red over the card; at the old 16% the
+     light label fell to 4.08:1 and the `D` sat at 3.4:1 even at rest. */
+  --menu-danger: #f2867b;
+  --menu-danger-key: #f07c71;
+  --menu-danger-tint: color-mix(in srgb, #e8695d 10%, var(--raise2-solid));
+  --menu-key: #a1a1a7;
   /* The unread dot on a thread row — the one Mark as read clears. Blue rather
      than the bot's red: red on an avatar means "this needs you"; a blue dot on
      a row means "you have not looked yet", the reading every mail and chat
@@ -22,6 +39,10 @@
 }
 
 [data-theme="light"] {
+  --menu-danger: #b0281f;
+  --menu-danger-key: #b23a30;
+  --menu-danger-tint: color-mix(in srgb, #c4382d 10%, var(--raise2-solid));
+  --menu-key: #616166;
   --unread: #1f6feb;
   --menu-shadow:
     0 0 0 0.5px rgba(0, 0, 0, 0.06), 0 12px 32px rgba(0, 0, 0, 0.14),
@@ -90,17 +111,12 @@
 }
 
 .ctx-menu button.danger {
-  color: var(--danger);
-}
-
-/* The coral is ~2.8:1 on the light menu card; this red is AA. */
-[data-theme="light"] .ctx-menu button.danger {
-  color: #c4382d;
+  color: var(--menu-danger);
 }
 
 .ctx-menu button.danger:hover,
 .ctx-menu button.danger:focus {
-  background: color-mix(in srgb, var(--danger) 16%, transparent);
+  background: var(--menu-danger-tint);
 }
 
 .ctx-menu .ctx-ic {
@@ -140,13 +156,18 @@
   min-width: 14px;
   margin-left: var(--sp-4);
   font: 500 11.5px var(--font-ui);
-  color: var(--faint);
+  color: var(--menu-key);
   text-align: right;
   letter-spacing: 0.02em;
 }
 
 .ctx-menu button.danger .ctx-key {
-  color: color-mix(in srgb, var(--danger) 70%, var(--faint));
+  color: var(--menu-danger-key);
+}
+
+/* A disabled item's key is as quiet as its label: it is not on offer. */
+.ctx-menu button[aria-disabled] .ctx-key {
+  color: var(--faint);
 }
 
 .ctx-menu .sep {

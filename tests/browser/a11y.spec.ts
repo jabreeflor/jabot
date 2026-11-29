@@ -5,11 +5,22 @@
  * findings fail; every violation is attached to the report. Exceptions live
  * in `support/a11y.ts` and must be named one rule at a time.
  */
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
 import { expect } from "@playwright/test";
+
+import {
+  FOLDER_REGISTER,
+  THREAD_OPEN,
+  type FolderView,
+} from "../../src/host/protocol";
 
 import { test } from "./fixtures";
 import { expectNoSeriousBrowserA11yViolations, scanA11y } from "./support/a11y";
 import { openApp } from "./support/page";
+import { rpc } from "./support/rpc";
 import { settingsButton } from "./ui";
 import {
   putChiefOnFakeAcp,
@@ -127,6 +138,63 @@ test.describe("browser axe @a11y @smoke", () => {
       await opened.close();
     }
   });
+
+  // JAB-001 / review item 7: Delete is the one red item, and red on a card
+  // tinted with its own red is where contrast quietly fails. Scanned in both
+  // themes, at rest and with Delete under the hover and focus highlight —
+  // the states a jsdom test cannot paint.
+  for (const theme of ["light", "dark"] as const) {
+    test(`thread context menu, Delete highlighted (${theme})`, async ({
+      app,
+      browser,
+    }) => {
+      const dir = mkdtempSync(path.join(tmpdir(), "jabot-menu-a11y-"));
+      const folder = await rpc<FolderView>(app.url, FOLDER_REGISTER, {
+        path: dir,
+        name: `menu-${theme}`,
+      });
+      const title = `Menu contrast ${theme}`;
+      await rpc(app.url, THREAD_OPEN, {
+        threadId: `t-menu-a11y-${theme}`,
+        title,
+        cwd: dir,
+        harnessId: "fake-acp",
+        folderId: folder.folderId,
+        useCheckout: true,
+      });
+      const opened = await openApp(browser, app, { theme });
+      try {
+        const row = opened.page.getByRole("button", {
+          name: new RegExp(`^${title}`),
+        });
+        await expect(row).toBeVisible({ timeout: 20_000 });
+        await row.click({ button: "right" });
+        const menu = opened.page.getByRole("menu");
+        await expect(menu).toBeVisible();
+        await expectNoSeriousBrowserA11yViolations(
+          opened.page,
+          test.info(),
+          `thread-menu-${theme}`,
+        );
+        const remove = menu.getByRole("menuitem", { name: /^Delete/ });
+        await remove.focus();
+        await expect(remove).toBeFocused();
+        await expectNoSeriousBrowserA11yViolations(
+          opened.page,
+          test.info(),
+          `thread-menu-${theme}-delete-focus`,
+        );
+        await remove.hover();
+        await expectNoSeriousBrowserA11yViolations(
+          opened.page,
+          test.info(),
+          `thread-menu-${theme}-delete-hover`,
+        );
+      } finally {
+        await opened.close();
+      }
+    });
+  }
 
   test("schedules", async ({ app, browser }) => {
     await seedSchedule(app.url);

@@ -36,6 +36,7 @@ export function ThreadContextMenu({
   threadState,
   unread = false,
   position,
+  returnFocus,
   onMarkRead,
   onRename,
   onFold,
@@ -49,6 +50,8 @@ export function ThreadContextMenu({
   /** Whether the row has anything unread — enables Mark as read. */
   unread?: boolean;
   position: MenuPosition;
+  /** The row the menu was raised from; focus goes back to it on close. */
+  returnFocus?: HTMLElement | null;
   onMarkRead?: () => void;
   onRename?: () => void;
   /** `undefined` policy is "Disappear until done" — keep the current one. */
@@ -121,6 +124,7 @@ export function ThreadContextMenu({
     <ContextMenu
       label={threadTitle}
       position={position}
+      returnFocus={returnFocus}
       entries={entries}
       onClose={onClose}
       className="thread-menu"

@@ -3,13 +3,67 @@
  *
  * Axe does not prove a modal can be used from the keyboard. These tests do.
  */
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
 import { expect } from "@playwright/test";
 
+import {
+  FOLDER_REGISTER,
+  THREAD_OPEN,
+  type FolderView,
+} from "../../src/host/protocol";
 import { test } from "./fixtures";
 import { openApp } from "./support/page";
+import { rpc } from "./support/rpc";
 import { settingsButton } from "./ui";
 
 test.describe("keyboard and focus @keyboard @smoke", () => {
+  // JAB-001 / #322 review item 5. Chromium focuses a text field when it
+  // selects its contents, which the Rename card does on mount — so the card
+  // used to record its own input as "where focus was", and Escape dropped
+  // focus on <body>. The row is now carried through explicitly.
+  test("Rename from a row's menu returns focus to that row on Escape and Cancel", async ({
+    app,
+    browser,
+  }) => {
+    const dir = mkdtempSync(path.join(tmpdir(), "jabot-menu-focus-"));
+    const folder = await rpc<FolderView>(app.url, FOLDER_REGISTER, {
+      path: dir,
+      name: "menu-focus",
+    });
+    await rpc(app.url, THREAD_OPEN, {
+      threadId: "t-menu-focus",
+      title: "Focus return",
+      cwd: dir,
+      harnessId: "fake-acp",
+      folderId: folder.folderId,
+      useCheckout: true,
+    });
+    const opened = await openApp(browser, app);
+    try {
+      const page = opened.page;
+      const row = page.getByRole("button", { name: /^Focus return/ });
+      await expect(row).toBeVisible({ timeout: 20_000 });
+
+      for (const close of ["Escape", "Cancel"] as const) {
+        await row.focus();
+        await page.keyboard.press("Shift+F10");
+        await expect(page.getByRole("menu")).toBeVisible();
+        await page.getByRole("menuitem", { name: /^Rename/ }).click();
+        const name = page.getByRole("textbox", { name: "Name" });
+        await expect(name).toBeFocused();
+        if (close === "Escape") await page.keyboard.press("Escape");
+        else await page.getByRole("button", { name: "Cancel" }).click();
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        await expect(row).toBeFocused();
+      }
+    } finally {
+      await opened.close();
+    }
+  });
+
   test("onboarding focuses the name field and Escape skips", async ({
     app,
     browser,

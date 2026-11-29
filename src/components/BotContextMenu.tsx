@@ -38,6 +38,7 @@ export function BotContextMenu({
   unreadCount,
   canReplace = true,
   position,
+  returnFocus,
   onTogglePin,
   onMarkRead,
   onReplace,
@@ -50,6 +51,8 @@ export function BotContextMenu({
   /** False when there is no other bot to swap in. */
   canReplace?: boolean;
   position: MenuPosition;
+  /** The row the menu was raised from; focus goes back to it on close. */
+  returnFocus?: HTMLElement | null;
   onTogglePin?: () => void;
   onMarkRead: () => void;
   onReplace?: () => void;
@@ -101,6 +104,7 @@ export function BotContextMenu({
     <ContextMenu
       label={bot.name}
       position={position}
+      returnFocus={returnFocus}
       entries={entries}
       onClose={onClose}
       className="bot-menu"

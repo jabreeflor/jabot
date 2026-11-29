@@ -61,7 +61,12 @@ export function BotStrip({
   /** Chat-first create: opens a shaping thread, not the editor form. */
   onAddBot?: () => void;
   /** Open this bot's context menu at a point (JAB-001). */
-  onBotMenu?: (bot: Bot, position: MenuPosition) => void;
+  onBotMenu?: (
+    bot: Bot,
+    position: MenuPosition,
+    /** The row the menu was raised from (JAB-001). */
+    opener?: HTMLElement,
+  ) => void;
 }) {
   const ordered = orderBots(bots);
   const selectedBotId = selection.view === "bot" ? selection.botId : null;
@@ -110,7 +115,12 @@ function BotRow({
   unread: boolean;
   menuOpen: boolean;
   onSelect: (botId: string) => void;
-  onMenu?: (bot: Bot, position: MenuPosition) => void;
+  onMenu?: (
+    bot: Bot,
+    position: MenuPosition,
+    /** The row the menu was raised from (JAB-001). */
+    opener?: HTMLElement,
+  ) => void;
 }) {
   const pinned = !chief && isPinned(bot);
   const className = ["bot-row", chief ? "chief" : "", pinned ? "pinned" : ""]
@@ -129,12 +139,12 @@ function BotRow({
       onContextMenu={(event) => {
         if (!onMenu) return;
         event.preventDefault();
-        onMenu(bot, menuPositionFrom(event));
+        onMenu(bot, menuPositionFrom(event), event.currentTarget);
       }}
       onKeyDown={(event) => {
         if (!onMenu || !isMenuKey(event)) return;
         event.preventDefault();
-        onMenu(bot, anchorFor(event.currentTarget));
+        onMenu(bot, anchorFor(event.currentTarget), event.currentTarget);
       }}
     >
       <Avatar

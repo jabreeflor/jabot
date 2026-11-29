@@ -25,6 +25,7 @@ export function ReplacePinnedBotModal({
   error,
   onReplace,
   onCancel,
+  returnFocus,
 }: {
   /** The pinned bot whose slot is being given away. */
   bot: Bot;
@@ -34,6 +35,8 @@ export function ReplacePinnedBotModal({
   error?: string | null;
   onReplace: (withBotId: string) => void;
   onCancel: () => void;
+  /** The bot row the menu was raised from (JAB-001). */
+  returnFocus?: HTMLElement | null;
 }) {
   const slot = (bot.pinnedOrder ?? 0) + 1;
   const candidates = bots.filter(
@@ -45,6 +48,7 @@ export function ReplacePinnedBotModal({
       title={`Replace ${bot.name}`}
       onClose={busy ? () => undefined : onCancel}
       className="replace-modal"
+      returnFocus={returnFocus}
     >
       <p className="replace-lede">
         Choose who sits in pinned slot {slot}. Conversations, settings and

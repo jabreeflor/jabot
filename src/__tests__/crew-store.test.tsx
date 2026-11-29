@@ -235,6 +235,15 @@ describe("botRow / templateRow", () => {
     expect(templateRow(TEMPLATES[0])).toEqual(TEMPLATES[0]);
   });
 
+  it("counts unread threads for the menu, not cards (JAB-007)", () => {
+    // Three cards on two threads: the menu says (2).
+    expect(botRow(bot({ unread: 3, unreadThreads: 2 })).unreadCount).toBe(2);
+    // An older host without the count: "something is waiting", never the
+    // card count posing as a thread count.
+    expect(botRow(bot({ unread: 3 })).unreadCount).toBe(1);
+    expect(botRow(bot({ unread: 0 })).unreadCount).toBe(0);
+  });
+
   /**
    * The dot on a bot's blob (#22, #24).
    *

@@ -128,9 +128,20 @@ export function Sidebar({
   onOpenSettings?: () => void;
   /** null = ask which folder; a folder id = start there. */
   onNewChat: (folderId: string | null) => void;
-  onThreadMenu: (thread: ThreadSummary, position: MenuPosition) => void;
+  onThreadMenu: (
+    thread: ThreadSummary,
+    position: MenuPosition,
+    /** The row the menu was raised from — carried through to whatever the
+        menu opens, so focus can go back to it (JAB-001). */
+    opener?: HTMLElement,
+  ) => void;
   /** Open a bot's context menu (JAB-001). Absent: bot rows have no menu. */
-  onBotMenu?: (bot: Bot, position: MenuPosition) => void;
+  onBotMenu?: (
+    bot: Bot,
+    position: MenuPosition,
+    /** The row the menu was raised from (JAB-001). */
+    opener?: HTMLElement,
+  ) => void;
   /** Threads with unread bell rows — drawn with a dot (JAB-002). */
   unreadThreadIds?: ReadonlySet<string>;
   /** Bots with unread bell rows on any of their threads (JAB-007). */
