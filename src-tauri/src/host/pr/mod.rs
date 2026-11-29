@@ -501,13 +501,24 @@ fn views(store: &Store, rows: Vec<ThreadPrRow>) -> Result<Vec<PullRequestView>, 
     Ok(out)
 }
 
+/// The overlay state a PR row reports for the thread that opened it.
+///
+/// `thread/delete` is a tombstone: the row keeps its last overlay `state`
+/// ("active", say) and only gains a `deleted_at`. Reading `state` alone would
+/// tell the board a deleted session is still there to open, so a tombstoned
+/// thread — or one with no row left at all — reads as "deleted".
+fn thread_overlay_state(thread: Option<&ThreadRow>) -> String {
+    match thread {
+        Some(t) if t.deleted_at.is_none() => t.state.clone(),
+        _ => "deleted".to_string(),
+    }
+}
+
 pub(crate) fn view(row: ThreadPrRow, thread: Option<&ThreadRow>) -> PullRequestView {
     let checks: Vec<github::CheckView> = serde_json::from_str(&row.checks_json).unwrap_or_default();
     PullRequestView {
         thread_title: thread.map(|t| t.title.clone()).unwrap_or_default(),
-        thread_state: thread
-            .map(|t| t.state.clone())
-            .unwrap_or_else(|| "deleted".to_string()),
+        thread_state: thread_overlay_state(thread),
         // GitHub's clock, then the linkage's, then the row's. Never the row's
         // `updated_at` alone: a poll that found nothing new moves it, and the
         // card's "38m ago" must not move with it.
@@ -597,7 +608,9 @@ fn mine_view(store: &Store, host: &str, pr: MinePr) -> Result<GithubPullRequestV
         // Only ever set together, and only for a PR this Mac opened.
         thread_id: linked.as_ref().map(|row| row.thread_id.clone()),
         thread_title: thread.as_ref().map(|t| t.title.clone()),
-        thread_state: thread.as_ref().map(|t| t.state.clone()),
+        thread_state: linked
+            .as_ref()
+            .map(|_| thread_overlay_state(thread.as_ref())),
         repo: pr.repo,
     })
 }
@@ -939,6 +952,23 @@ mod tests {
         assert_eq!(view.checks[0].state, "failing");
         // No thread row left: the board says so rather than inventing a title.
         assert_eq!(view.thread_state, "deleted");
+    }
+
+    /// `thread/delete` tombstones the row and leaves its overlay `state`
+    /// alone, so the PR row has to read `deleted_at` to know the session is
+    /// gone — or the board offers to open a thread that no longer exists.
+    #[test]
+    fn a_tombstoned_thread_reads_as_deleted_on_its_pr_row() {
+        let mut gone = thread(Some("jabreeflor/jabot"));
+        gone.deleted_at = Some("2026-08-22T10:00:00Z".into());
+        assert_eq!(gone.state, "active");
+        let view = view(pr_row("github.com", 1), Some(&gone));
+        assert_eq!(view.thread_id, "t-auth");
+        assert_eq!(view.thread_state, "deleted");
+        assert_eq!(thread_overlay_state(Some(&gone)), "deleted");
+        assert_eq!(thread_overlay_state(None), "deleted");
+        let live = thread(Some("jabreeflor/jabot"));
+        assert_eq!(thread_overlay_state(Some(&live)), "active");
     }
 
     fn pr_row(host: &str, number: i64) -> ThreadPrRow {

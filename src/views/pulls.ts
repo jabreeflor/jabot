@@ -73,6 +73,9 @@ export function usePullRequests(
 ): PullRequests {
   const [linked, setLinked] = useState<PullRequest[] | null>(null);
   const [mine, setMine] = useState<PullRequest[] | null>(null);
+  /** `pr/mine` has answered — with rows, with "unreachable", or with an
+      error — since the login last changed. */
+  const [mineSettled, setMineSettled] = useState(false);
   const [account, setAccount] = useState<string | null>(null);
   const [unavailable, setUnavailable] = useState<PrUnavailable | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -111,22 +114,25 @@ export function usePullRequests(
       // else's account.
       setMine(null);
       setAccount(null);
+      setMineSettled(false);
       return;
     }
     let cancelled = false;
     (async () => client.myPullRequests())()
       .then((answer) => {
         if (cancelled) return;
+        setMineSettled(true);
         setAccount(answer.account ?? null);
         if (answer.unavailable) {
           setUnavailable(answer.unavailable);
           return;
         }
-        setMine(answer.pullRequests.map(mineRow));
+        setMine(answer.pullRequests.map((pr) => mineRow(pr, answer.account)));
         setUnavailable(null);
       })
       .catch((err: unknown) => {
         if (cancelled) return;
+        setMineSettled(true);
         setError(err instanceof Error ? err.message : String(err));
       });
     return () => {
@@ -165,7 +171,7 @@ export function usePullRequests(
         setUnavailable(own.unavailable);
         return;
       }
-      setMine(own.pullRequests.map(mineRow));
+      setMine(own.pullRequests.map((pr) => mineRow(pr, own.account)));
     } catch (err: unknown) {
       // A refresh that could not reach GitHub is not an error frame — this is
       // a genuine RPC failure, and the board stays as it was.
@@ -173,9 +179,19 @@ export function usePullRequests(
     }
   }, [client, signedIn]);
 
+  // Signed in, an empty linked board is not yet an answer: most of what this
+  // person has open comes from `pr/mine`, which takes a GitHub round trip.
+  // Saying "No pull requests here" in that gap is a claim nobody has checked,
+  // so the board stays "not answered" — placeholder rows — until it lands.
+  // Linked rows, when there are some, are drawn straight away.
+  const waitingForMine =
+    signedIn && !mineSettled && mine === null && (linked?.length ?? 0) === 0;
   const pullRequests = useMemo(
-    () => (linked === null && mine === null ? null : mergeBoards(linked, mine)),
-    [linked, mine],
+    () =>
+      (linked === null && mine === null) || waitingForMine
+        ? null
+        : mergeBoards(linked, mine),
+    [linked, mine, waitingForMine],
   );
 
   // Reading what the host has already fetched, not fetching.
@@ -217,6 +233,13 @@ function prKey(pr: PullRequest): string {
  * rather than replacing them. A linked PR that GitHub did not mention is kept:
  * `pr/mine` asks only for what is *open*, and dropping the merged ones would
  * empty the Merged tab the moment somebody signed in.
+ *
+ * The one row GitHub names that the linked board must still vouch for is a
+ * session. `pr/list` stops listing a PR once the thread that opened it is
+ * deleted (the store hides a tombstoned thread's linkage, and never removes
+ * linkage otherwise), while `pr/mine` is only asked on a refresh. So a
+ * `pr/mine` row that names a thread the loaded linked board no longer lists
+ * is naming a deleted one, however "active" it said it was a minute ago.
  */
 export function mergeBoards(
   linked: readonly PullRequest[] | null,
@@ -226,11 +249,76 @@ export function mergeBoards(
   for (const pr of linked ?? []) rows.set(prKey(pr), pr);
   for (const pr of mine ?? []) {
     const already = rows.get(prKey(pr));
-    rows.set(prKey(pr), already ? { ...pr, id: already.id } : pr);
+    rows.set(
+      prKey(pr),
+      already
+        ? { ...pr, id: already.id, ...sessionOf(pr, already) }
+        : linked && pr.threadId
+          ? { ...pr, sessionAvailable: false }
+          : pr,
+    );
   }
   return [...rows.values()].sort((a, b) =>
     b.updatedAt.localeCompare(a.updatedAt),
   );
+}
+
+/**
+ * The session half of a merged row. Whichever row names the thread also
+ * answers whether it still exists — taking GitHub's row wholesale would drop
+ * the linked row's "this session was deleted", and the board would offer to
+ * open a thread that is gone.
+ */
+function sessionOf(
+  fresh: PullRequest,
+  linked: PullRequest,
+): Pick<PullRequest, "threadId" | "threadTitle" | "sessionAvailable"> {
+  const from = fresh.threadId ? fresh : linked;
+  return {
+    threadId: from.threadId,
+    threadTitle: from.threadTitle ?? linked.threadTitle,
+    sessionAvailable: settle(
+      from.sessionAvailable,
+      linked.threadId === from.threadId ? linked.sessionAvailable : undefined,
+    ),
+  };
+}
+
+/**
+ * Two answers about one thread, from two calls that ran at different times.
+ *
+ * `pr/list` is re-read every poll and `pr/mine` only on a refresh, so neither
+ * is reliably the fresher one — a `pr/mine` row from a minute ago still says
+ * "active" after the session was deleted. But `thread/delete` is a tombstone
+ * the host never lifts, so "deleted" from either call is final: it wins over
+ * any "available", and the board stops offering a session the moment the
+ * poll sees it gone. Otherwise whichever half has an answer gives it.
+ */
+function settle(
+  a: boolean | undefined,
+  b: boolean | undefined,
+): boolean | undefined {
+  if (a === false || b === false) return false;
+  return a ?? b;
+}
+
+/**
+ * The session a row can open, if any: its thread, unless the host has said
+ * that thread was deleted. Every "Open session" control reads this, never
+ * `threadId` alone.
+ */
+export function openableThread(pr: PullRequest): string | undefined {
+  return pr.threadId && pr.sessionAvailable !== false ? pr.threadId : undefined;
+}
+
+/** A thread the host reports as deleted cannot be opened again. */
+function availability(
+  threadId: string | undefined,
+  state: PullRequestView["threadState"] | undefined,
+): boolean | undefined {
+  if (!threadId) return undefined;
+  if (state === undefined) return undefined;
+  return state !== "deleted";
 }
 
 /** One wire row as the props the prototype's card takes. */
@@ -256,6 +344,9 @@ export function prRow(pr: PullRequestView): PullRequest {
     filesChanged: pr.changedFiles || undefined,
     summary: summarize(facts),
     detail: detail(facts),
+    reviewState: pr.reviewState,
+    threadTitle: pr.threadTitle || undefined,
+    sessionAvailable: availability(pr.threadId, pr.threadState),
   };
 }
 
@@ -268,7 +359,10 @@ export function prRow(pr: PullRequestView): PullRequest {
  * most of these were written somewhere else, so `threadId` is absent and the
  * card offers no "Reopen thread" rather than a button that goes nowhere.
  */
-export function mineRow(pr: GithubPullRequestView): PullRequest {
+export function mineRow(
+  pr: GithubPullRequestView,
+  author?: string | null,
+): PullRequest {
   const facts = factsOf(pr, true);
   return {
     id: pr.id,
@@ -288,6 +382,13 @@ export function mineRow(pr: GithubPullRequestView): PullRequest {
     filesChanged: pr.changedFiles || undefined,
     summary: summarize(facts),
     detail: detail(facts),
+    reviewState: pr.reviewState,
+    threadTitle: pr.threadTitle || undefined,
+    sessionAvailable: availability(pr.threadId, pr.threadState),
+    // `pr/mine` is authorship resolved from the token, so whoever GitHub
+    // answered as wrote every one of these.
+    author: author ?? undefined,
+    mine: true,
   };
 }
 

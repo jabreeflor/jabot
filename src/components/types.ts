@@ -425,6 +425,19 @@ export interface PullRequest {
   /** Why the human should care — merged by you, waiting on a session, … */
   summary?: string;
   detail?: PrDetail;
+  /** GitHub's review decision, when the repository asks for one. */
+  reviewState?: "approved" | "changes_requested" | "review_required";
+  /** Who wrote it, when that is known without a detail read. */
+  author?: string;
+  /** Came back from `pr/mine`: the signed-in user wrote it. */
+  mine?: boolean;
+  /** The session that opened it, by name, so a row can say which one. */
+  threadTitle?: string;
+  /** Whether that session still exists. The host keeps a deleted session's
+      `threadId` on the linkage row, so the id alone does not mean there is a
+      thread to open — read it through `openableThread`. Absent means the
+      host did not say, which is treated as available. */
+  sessionAvailable?: boolean;
 }
 
 export interface PrDetail {

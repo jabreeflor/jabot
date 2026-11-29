@@ -28,6 +28,12 @@ import { SettingsView } from "../views/SettingsView";
 import { ChatView } from "../views/ChatView";
 import { ThreadView } from "../views/ThreadView";
 import { PullRequestsView } from "../views/PullRequestsView";
+import { PrWorkspaceView } from "../views/PrWorkspaceView";
+import type { HostClient } from "../host";
+import {
+  workspaceFixture,
+  workspacePr,
+} from "../../tests/support/pr-workspace-fixture";
 import { HARNESSES } from "../views/mock-host";
 import type { PairedDeviceView, SettingsView as HostSettings } from "../host";
 
@@ -374,6 +380,40 @@ describe("primary views", () => {
     );
 
     await expectNoSeriousA11yViolations(container);
+  });
+
+  it("PR page has no critical or serious violations on any tab", async () => {
+    const client = {
+      pullRequestDetail: vi.fn().mockResolvedValue({
+        ...workspaceFixture,
+        reviews: [
+          {
+            id: 5,
+            user: { login: "sam" },
+            body: "Looks good.",
+            state: "APPROVED",
+            submitted_at: "2026-09-04T18:06:00Z",
+            html_url: "https://github.com/acme/workspace/pull/42#r5",
+          },
+        ],
+      }),
+      pullRequestAction: vi.fn(),
+    } as unknown as HostClient;
+    const { container } = render(
+      <PrWorkspaceView
+        pr={{ ...workspacePr, threadId: "t1", threadTitle: "Notify" }}
+        client={client}
+        onBack={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+    await screen.findByText("approved these changes");
+    await expectNoSeriousA11yViolations(container);
+
+    for (const tab of [/Commits/, /Checks/, /Files changed/]) {
+      await userEvent.click(screen.getByRole("tab", { name: tab }));
+      await expectNoSeriousA11yViolations(container);
+    }
   });
 
   it("New Chat and the open harness picker have no critical or serious violations", async () => {
