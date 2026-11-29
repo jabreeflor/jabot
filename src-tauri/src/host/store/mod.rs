@@ -221,6 +221,21 @@ impl Store {
         catalog::delete_bot(&self.conn, id)
     }
 
+    /// Pinned bot ids in slot order (JAB-006).
+    pub fn pinned_bot_ids(&self) -> Result<Vec<String>, StoreError> {
+        catalog::pinned_bot_ids(&self.conn)
+    }
+
+    /// Pin or unpin a bot — see [`catalog::set_bot_pinned`].
+    pub fn set_bot_pinned(&self, id: &str, pinned: bool) -> Result<Vec<String>, StoreError> {
+        catalog::set_bot_pinned(&self.conn, id, pinned)
+    }
+
+    /// Swap who sits in a pinned slot — see [`catalog::replace_pinned_bot`].
+    pub fn replace_pinned_bot(&self, id: &str, with_id: &str) -> Result<Vec<String>, StoreError> {
+        catalog::replace_pinned_bot(&self.conn, id, with_id)
+    }
+
     pub fn get_bot_draft(&self, id: &str) -> Result<Option<BotDraftRow>, StoreError> {
         draft::get_draft(&self.conn, id)
     }
@@ -867,6 +882,29 @@ impl Store {
         overlay::mark_inbox_read(&self.conn, thread_id)
     }
 
+    /// Rename a live thread — see [`overlay::rename_thread`].
+    pub fn rename_thread(&self, id: &str, title: &str) -> Result<ThreadRow, StoreError> {
+        overlay::rename_thread(&self.conn, id, title)
+    }
+
+    /// One thread's cards plus extra notification IDs, atomically.
+    pub fn mark_thread_read(
+        &self,
+        thread_id: &str,
+        notification_ids: &[&str],
+    ) -> Result<usize, StoreError> {
+        overlay::mark_thread_read(&self.conn, thread_id, notification_ids)
+    }
+
+    /// Every card on every thread a bot owns, plus extra notification IDs.
+    pub fn mark_bot_read(
+        &self,
+        bot_id: &str,
+        notification_ids: &[&str],
+    ) -> Result<usize, StoreError> {
+        overlay::mark_bot_read(&self.conn, bot_id, notification_ids)
+    }
+
     pub fn mark_all_inbox_read(&self) -> Result<usize, StoreError> {
         overlay::mark_all_inbox_read(&self.conn)
     }
@@ -1329,6 +1367,7 @@ pub(crate) fn map_bot(row: &Row<'_>) -> rusqlite::Result<BotRow> {
         created_at: row.get(10)?,
         updated_at: row.get(11)?,
         image: row.get(12)?,
+        pinned_order: row.get(13)?,
     })
 }
 

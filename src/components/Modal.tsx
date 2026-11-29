@@ -15,10 +15,22 @@ export function Modal({
   title,
   onClose,
   children,
+  role = "dialog",
+  describedBy,
+  className,
+  initialFocus,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
+  /** `alertdialog` for a confirmation that interrupts a destructive act. */
+  role?: "dialog" | "alertdialog";
+  /** Id of the element whose text says what the dialog is asking. */
+  describedBy?: string;
+  className?: string;
+  /** Selector for the control to focus on open, when it should not be the
+      first one — Cancel, say, on a dialog whose first button deletes. */
+  initialFocus?: string;
 }) {
   const headingId = useId();
   const modalRef = useRef<HTMLDivElement>(null);
@@ -30,16 +42,22 @@ export function Modal({
       document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
-    modal.querySelector<HTMLElement>(FOCUSABLE)?.focus();
+    (
+      (initialFocus && modal.querySelector<HTMLElement>(initialFocus)) ||
+      modal.querySelector<HTMLElement>(FOCUSABLE)
+    )?.focus();
     return () => {
       if (previous?.isConnected) previous.focus();
     };
+    // Focus moves in once, on open; a changed selector later is not a reason
+    // to yank it back.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       const dialogs = document.querySelectorAll(
-        '[role="dialog"][aria-modal="true"]',
+        '[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]',
       );
       if (dialogs[dialogs.length - 1] !== modalRef.current) return;
       if (event.key === "Escape") {
@@ -80,10 +98,11 @@ export function Modal({
       }}
     >
       <div
-        className="modal"
-        role="dialog"
+        className={className ? `modal ${className}` : "modal"}
+        role={role}
         aria-modal="true"
         aria-labelledby={headingId}
+        aria-describedby={describedBy}
         ref={modalRef}
       >
         <h2 id={headingId}>{title}</h2>

@@ -253,6 +253,9 @@ export async function deleteThread(page: Page, title: string): Promise<void> {
       button: "right",
     });
   await page.getByRole("menuitem", { name: "Delete" }).click();
+  // Delete asks first, naming the thread (JAB-005).
+  const confirm = page.getByRole("alertdialog", { name: "Delete thread?" });
+  await confirm.getByRole("button", { name: "Delete thread" }).click();
 }
 
 export function escapeRegExp(value: string): string {

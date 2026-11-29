@@ -219,6 +219,8 @@ describe("botRow / templateRow", () => {
       templateId: "expense",
       image: null,
       unread: false,
+      unreadCount: 0,
+      pinnedOrder: null,
       preview: undefined,
     });
     // Absent template = a bot nobody copied, not an unset field the editor

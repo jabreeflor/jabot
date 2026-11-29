@@ -13,6 +13,7 @@
 //   --click <selector>          click it (Playwright selector syntax, so
 //                               `text=Inbox`, `role=button[name="Add folder"]`
 //                               and CSS all work)
+//   --right-click <selector>    right-click it — opens a row's context menu
 //   --hover <selector>          move the pointer onto it and leave it there
 //   --fill <selector> <text>    type into it (two arguments)
 //   --press <key>               a key on the focused element (Enter, Escape…)
@@ -143,6 +144,7 @@ function parse(argv) {
         options.rpc.push(value());
         break;
       case "--click":
+      case "--right-click":
       case "--hover":
       case "--wait":
       case "--wait-text":
@@ -306,6 +308,9 @@ async function main() {
       switch (step.kind) {
         case "click":
           await page.locator(step.arg).first().click();
+          break;
+        case "right-click":
+          await page.locator(step.arg).first().click({ button: "right" });
           break;
         case "hover":
           await page.locator(step.arg).first().hover();

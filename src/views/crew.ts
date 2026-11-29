@@ -60,6 +60,8 @@ export function botRow(bot: BotView): Bot {
     // the field answers `undefined`, which draws no dot — the honest reading,
     // and the one the app has been living with.
     unread: bot.unread > 0,
+    unreadCount: bot.unread > 0 ? bot.unread : 0,
+    pinnedOrder: bot.pinnedOrder ?? null,
     // Absent stays absent rather than becoming an empty string: the row draws
     // the persona for a bot with no conversation yet, and "" would draw a
     // blank line that looks like a chat with nothing in it.
@@ -225,6 +227,31 @@ export interface Crew {
     draft: BotDraft,
   ) => Promise<CrewDraftSaveResult>;
   dismissDraft: (draftId: string, revision: number) => Promise<void>;
+  /** Pin under Chief, or unpin (JAB-006). The list redraws from the host's
+      answer before the re-list lands, so the row moves on the click. */
+  pin: (botId: string, pinned: boolean) => Promise<void>;
+  /** `withBotId` takes `botId`'s pinned slot (JAB-008). Only the slot moves. */
+  replacePin: (botId: string, withBotId: string) => Promise<void>;
+  /** Clear every unread card on every thread this bot owns, plus the named
+      synthesized bell rows (JAB-007). */
+  markRead: (
+    botId: string,
+    notificationIds?: readonly string[],
+  ) => Promise<void>;
+}
+
+/** Write the host's pin answer onto the rows it names, and clear the rest. */
+export function applyPins(
+  bots: readonly BotView[],
+  pinned: readonly string[],
+): BotView[] {
+  return bots.map((bot) => {
+    const slot = pinned.indexOf(bot.botId);
+    if (slot >= 0) return { ...bot, pinnedOrder: slot };
+    return bot.pinnedOrder === undefined
+      ? bot
+      : { ...bot, pinnedOrder: undefined };
+  });
 }
 
 /**
@@ -468,6 +495,53 @@ export function useCrew(client: HostClient | null): Crew {
     [client, reloadDrafts],
   );
 
+  const pin = useCallback(
+    async (botId: string, pinned: boolean) => {
+      if (!client) throw new Error("No host connection.");
+      const result = await client.pinBot({ botId, pinned });
+      setCrew((prev) =>
+        prev ? { ...prev, bots: applyPins(prev.bots, result.pinned) } : prev,
+      );
+      reload();
+    },
+    [client, reload],
+  );
+
+  const replacePin = useCallback(
+    async (botId: string, withBotId: string) => {
+      if (!client) throw new Error("No host connection.");
+      const result = await client.replacePinnedBot({ botId, withBotId });
+      setCrew((prev) =>
+        prev ? { ...prev, bots: applyPins(prev.bots, result.pinned) } : prev,
+      );
+      reload();
+    },
+    [client, reload],
+  );
+
+  const markRead = useCallback(
+    async (botId: string, notificationIds: readonly string[] = []) => {
+      if (!client) throw new Error("No host connection.");
+      const extra = notificationIds.map((id) => id.trim()).filter(Boolean);
+      await client.markBotRead(
+        extra.length > 0 ? { botId, notificationIds: extra } : { botId },
+      );
+      // The dot goes on the click; the re-list confirms it.
+      setCrew((prev) =>
+        prev
+          ? {
+              ...prev,
+              bots: prev.bots.map((bot) =>
+                bot.botId === botId ? { ...bot, unread: 0 } : bot,
+              ),
+            }
+          : prev,
+      );
+      reload();
+    },
+    [client, reload],
+  );
+
   // A turn ending is the only thing that changes what a chat row says.
   //
   // The preview is `crew/list`'s answer, so without this a row would keep
@@ -549,6 +623,9 @@ export function useCrew(client: HostClient | null): Crew {
     error,
     reload,
     save,
+    pin,
+    replacePin,
+    markRead,
     remove,
     connectTool,
     disconnectTool,

@@ -61,6 +61,12 @@ export const THREAD_OPEN = "thread/open";
 export const THREAD_REOPEN = "thread/reopen";
 export const THREAD_ARCHIVE = "thread/archive";
 export const THREAD_DELETE = "thread/delete";
+/** Give a thread a new title from the sidebar menu (JAB-003). */
+export const THREAD_RENAME = "thread/rename";
+/** Clear one thread's unread cards and its bell rows (JAB-002). */
+export const THREAD_MARK_READ = "thread/markRead";
+/** Clear every unread card on every thread a bot owns (JAB-007). */
+export const BOT_MARK_READ = "bot/markRead";
 export const THREAD_STATE = "thread/state";
 /** Persist a thread's model and apply it to the live session when possible. */
 export const THREAD_SET_MODEL = "thread/set_model";
@@ -117,6 +123,10 @@ export const CREW_LIST = "crew/list";
 export const CREW_CREATE = "crew/create";
 export const CREW_UPDATE = "crew/update";
 export const CREW_REMOVE = "crew/remove";
+/** Pin a bot under Chief, or unpin it (JAB-006). */
+export const CREW_PIN = "crew/pin";
+/** Put a different bot in a pinned bot's slot (JAB-008). */
+export const CREW_REPLACE_PIN = "crew/replacePin";
 export const CREW_THREAD = "crew/thread";
 export const CREW_DRAFTS = "crew/drafts";
 export const CREW_DRAFT_GET = "crew/drafts/get";
@@ -434,6 +444,19 @@ export interface ThreadFoldParams {
 /** Every lifecycle method that only needs to name a thread. */
 export interface ThreadRefParams {
   threadId: string;
+}
+
+/** `thread/rename` (JAB-003). Trimmed by the host; empty or over 200
+    characters is refused. Answers the thread's state with the new title. */
+export interface ThreadRenameParams {
+  threadId: string;
+  title: string;
+}
+
+/** `thread/markRead` (JAB-002). Answers `InboxMarkReadResult`. */
+export interface ThreadMarkReadParams {
+  threadId: string;
+  notificationIds?: string[];
 }
 
 /** Fork a Code conversation at a message (#266). */
@@ -1191,6 +1214,9 @@ export interface BotView {
       worker's standing thread runs in. Absent on a host with no data dir. */
   memoryDir?: string;
   sortOrder: number;
+  /** The bot's slot under Chief, `0` first; absent when not pinned (JAB-006).
+      `crew/list` already answers in slot order. */
+  pinnedOrder?: number;
   /** Cards waiting on this bot's standing thread — the red dot on its blob
       (#22, #24). The same projection `inbox/list` badges the sidebar with,
       grouped by bot, so the two readings cannot disagree. `crew/create` and
@@ -1261,6 +1287,31 @@ export interface CrewUpdateParams {
 
 export interface CrewRefParams {
   botId: string;
+}
+
+/** `crew/pin` (JAB-006). Idempotent both ways. */
+export interface CrewPinParams {
+  botId: string;
+  pinned: boolean;
+}
+
+/** `crew/replacePin` (JAB-008): `withBotId` takes `botId`'s slot. A pinned
+    replacement trades places; an unpinned one bumps `botId` out of the pins. */
+export interface CrewReplacePinParams {
+  botId: string;
+  withBotId: string;
+}
+
+/** Both pin methods answer every pinned bot id in slot order. */
+export interface CrewPinResult {
+  pinned: string[];
+}
+
+/** `bot/markRead` (JAB-007). `notificationIds` are synthesized bell rows for
+    this bot's threads that `inbox_events` does not hold. */
+export interface BotMarkReadParams {
+  botId: string;
+  notificationIds?: string[];
 }
 
 /** A reviewable bot proposal (#237). `botId` is present only after Save. */

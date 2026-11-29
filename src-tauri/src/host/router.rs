@@ -26,6 +26,10 @@ use super::protocol::methods::{
     THREAD_STATE, THREAD_SUMMARY, THREAD_TRANSCRIPT, TOOLS_CONNECT, TOOLS_DISCONNECT, TOOLS_LIST,
 };
 use super::protocol::methods::{
+    BotMarkReadParams, CrewPinParams, CrewReplacePinParams, ThreadMarkReadParams,
+    ThreadRenameParams, BOT_MARK_READ, CREW_PIN, CREW_REPLACE_PIN, THREAD_MARK_READ, THREAD_RENAME,
+};
+use super::protocol::methods::{
     DeviceRefParams, PairingClaimParams, PairingConfirmParams, PairingRefParams,
     PairingStartParams, DEVICE_LIST, DEVICE_REVOKE, PAIRING_CANCEL, PAIRING_CLAIM, PAIRING_CONFIRM,
     PAIRING_START, PAIRING_STATUS,
@@ -174,6 +178,24 @@ fn handle(session: &mut HostSession, request: &JsonRpcRequest) -> Result<Value, 
             let params: ThreadRefParams = parse_params(request.params.as_ref())?;
             params.validate()?;
             to_value(session.thread_delete(params)?)
+        }
+        THREAD_RENAME => {
+            session.require_hello()?;
+            let params: ThreadRenameParams = parse_params(request.params.as_ref())?;
+            params.validate()?;
+            to_value(session.thread_rename(params)?)
+        }
+        THREAD_MARK_READ => {
+            session.require_hello()?;
+            let params: ThreadMarkReadParams = parse_params(request.params.as_ref())?;
+            params.validate()?;
+            to_value(session.thread_mark_read(params)?)
+        }
+        BOT_MARK_READ => {
+            session.require_hello()?;
+            let params: BotMarkReadParams = parse_params(request.params.as_ref())?;
+            params.validate()?;
+            to_value(session.bot_mark_read(params)?)
         }
         THREAD_STATE => {
             session.require_hello()?;
@@ -395,6 +417,18 @@ fn handle(session: &mut HostSession, request: &JsonRpcRequest) -> Result<Value, 
             let params: CrewRefParams = parse_params(request.params.as_ref())?;
             params.validate()?;
             to_value(session.crew_remove(params)?)
+        }
+        CREW_PIN => {
+            session.require_hello()?;
+            let params: CrewPinParams = parse_params(request.params.as_ref())?;
+            params.validate()?;
+            to_value(session.crew_pin(params)?)
+        }
+        CREW_REPLACE_PIN => {
+            session.require_hello()?;
+            let params: CrewReplacePinParams = parse_params(request.params.as_ref())?;
+            params.validate()?;
+            to_value(session.crew_replace_pin(params)?)
         }
         CREW_THREAD => {
             session.require_hello()?;

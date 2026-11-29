@@ -208,6 +208,12 @@ describe("App", () => {
       target: screen.getByRole("button", { name: /Auth migration/ }),
     });
     await userEvent.click(screen.getByRole("menuitem", { name: /Delete/ }));
+    // Delete asks first, naming the thread (JAB-005).
+    const confirm = screen.getByRole("alertdialog", { name: "Delete thread?" });
+    expect(confirm).toHaveTextContent("Auth migration");
+    await userEvent.click(
+      within(confirm).getByRole("button", { name: "Delete thread" }),
+    );
 
     await waitFor(() =>
       expect(screen.getByText(/That thread is gone/)).toBeInTheDocument(),

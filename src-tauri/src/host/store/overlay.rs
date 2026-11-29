@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::error::StoreError;
 use super::models::{
     InboxEventRow, MessageReactionRow, NewThread, RunRow, SessionReceiptRow, ThreadRow,
-    TranscriptEventRow,
+    TranscriptEventRow, THREAD_TITLE_MAX,
 };
 use super::{
     map_inbox_event, map_receipt, map_run, map_thread, map_transcript, now_utc,
@@ -901,6 +901,89 @@ pub fn mark_inbox_read(conn: &Connection, thread_id: &str) -> Result<usize, Stor
         params![thread_id, now_utc()],
     )?;
     Ok(changed)
+}
+
+/// Give a thread a new title (JAB-003).
+///
+/// Trimmed, non-empty, and capped at [`THREAD_TITLE_MAX`] characters. A
+/// tombstoned thread is gone as far as every reader is concerned, so it is
+/// `NotFound` here too rather than a title nobody can see.
+///
+/// Deliberately leaves `updated_at` alone, for `set_thread_preview`'s reason:
+/// that column is the row's place in the sidebar, and renaming a thread is
+/// not news about its work — the row should not jump to the top for it.
+pub fn rename_thread(conn: &Connection, id: &str, title: &str) -> Result<ThreadRow, StoreError> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err(StoreError::invalid("thread title must not be empty"));
+    }
+    if title.chars().count() > THREAD_TITLE_MAX {
+        return Err(StoreError::invalid(format!(
+            "thread title must be at most {THREAD_TITLE_MAX} characters"
+        )));
+    }
+    let changed = conn.execute(
+        "UPDATE threads SET title = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+        params![id, title],
+    )?;
+    if changed == 0 {
+        return Err(StoreError::NotFound(id.to_string()));
+    }
+    get_thread(conn, id)?.ok_or_else(|| StoreError::NotFound(id.to_string()))
+}
+
+/// Clear one thread's Inbox cards and any extra Notification Center IDs that
+/// belong to it, in one transaction (JAB-002).
+///
+/// The extra IDs are the synthesized rows — a live permission ask, a schedule
+/// fire — that the bell counts but `inbox_events` does not hold. Sending them
+/// on the same call is what makes the sidebar dot and the bell clear together
+/// or not at all.
+pub fn mark_thread_read(
+    conn: &Connection,
+    thread_id: &str,
+    notification_ids: &[&str],
+) -> Result<usize, StoreError> {
+    let tx = conn.unchecked_transaction()?;
+    let mut updated = tx.execute(
+        "UPDATE inbox_events SET read_at = ?2
+          WHERE thread_id = ?1 AND read_at IS NULL AND dismissed_at IS NULL",
+        params![thread_id, now_utc()],
+    )?;
+    for id in notification_ids {
+        updated += mark_notification_read(&tx, id)?;
+    }
+    tx.commit()?;
+    Ok(updated)
+}
+
+/// Clear every Inbox card on every thread a bot owns — its standing thread
+/// and any code thread it started — plus extra Notification Center IDs, in
+/// one transaction (JAB-007: "Mark all bot threads as read").
+///
+/// Keyed on `threads.bot_id` for [`count_unread_inbox_by_bot`]'s reason: one
+/// bot can own several generations of standing thread, and only the column is
+/// stable across them. Tombstoned threads are skipped because no reader can
+/// see their cards anyway.
+pub fn mark_bot_read(
+    conn: &Connection,
+    bot_id: &str,
+    notification_ids: &[&str],
+) -> Result<usize, StoreError> {
+    let tx = conn.unchecked_transaction()?;
+    let mut updated = tx.execute(
+        "UPDATE inbox_events SET read_at = ?2
+          WHERE read_at IS NULL AND dismissed_at IS NULL
+            AND thread_id IN (
+                SELECT id FROM threads WHERE bot_id = ?1 AND deleted_at IS NULL
+            )",
+        params![bot_id, now_utc()],
+    )?;
+    for id in notification_ids {
+        updated += mark_notification_read(&tx, id)?;
+    }
+    tx.commit()?;
+    Ok(updated)
 }
 
 /// Mark every unread, undismissed Inbox event read (JAB-012 "Mark all read").

@@ -96,6 +96,15 @@ export interface HostInbox {
   markRead: (ids: string | readonly string[]) => Promise<boolean>;
   /** Mark all unread notifications (including synthesized IDs) read on the host (JAB-012). */
   markAllRead: (notificationIds?: readonly string[]) => Promise<boolean>;
+  /** `thread/markRead`: one thread's cards plus the named bell rows, in one
+      host call (JAB-002). Resolves false, with `error` set, on a refusal. */
+  markThreadRead: (
+    threadId: string,
+    notificationIds?: readonly string[],
+  ) => Promise<boolean>;
+  /** Draw these cards and notification ids as read now, then re-list — for a
+      read another hook persisted, like a bot's sweep (JAB-007). */
+  noteRead: (ids: readonly string[]) => void;
   /** What the OS says about banners (#27). `null` until asked, and on any host
       that will not answer — the Inbox is complete without it. */
   notify: NotifyStatusResult | null;
@@ -334,6 +343,76 @@ export function useInbox(
     [client, reload],
   );
 
+  const noteRead = useCallback(
+    (ids: readonly string[]) => {
+      const marked = new Set(ids.map((id) => id.trim()).filter(Boolean));
+      if (marked.size > 0) {
+        const now = new Date().toISOString();
+        setSnapshot((prev) => {
+          if (!prev) return prev;
+          const nextReadIds = new Set(prev.readIds);
+          for (const id of marked) nextReadIds.add(id);
+          return {
+            ...prev,
+            cards: prev.cards.map((card) =>
+              marked.has(card.id) && !card.readAt
+                ? { ...card, readAt: now }
+                : card,
+            ),
+            readIds: nextReadIds,
+          };
+        });
+      }
+      reload();
+    },
+    [reload],
+  );
+
+  const markThreadRead = useCallback(
+    async (
+      threadId: string,
+      notificationIds: readonly string[] = [],
+    ): Promise<boolean> => {
+      if (!client || typeof client.markThreadRead !== "function") {
+        setError("Host connection unavailable — could not save read state.");
+        return false;
+      }
+      const extra = notificationIds.map((id) => id.trim()).filter(Boolean);
+      try {
+        await client.markThreadRead(
+          extra.length > 0
+            ? { threadId, notificationIds: extra }
+            : { threadId },
+        );
+        const now = new Date().toISOString();
+        const marked = new Set(extra);
+        setSnapshot((prev) => {
+          if (!prev) return prev;
+          const nextReadIds = new Set(prev.readIds);
+          for (const id of extra) nextReadIds.add(id);
+          return {
+            ...prev,
+            cards: prev.cards.map((card) =>
+              (card.threadId === threadId || marked.has(card.id)) &&
+              !card.readAt &&
+              card.section !== "sleeping"
+                ? { ...card, readAt: now }
+                : card,
+            ),
+            readIds: nextReadIds,
+          };
+        });
+        setError(null);
+        reload();
+        return true;
+      } catch (err: unknown) {
+        setError(message(err));
+        return false;
+      }
+    },
+    [client, reload],
+  );
+
   const cards = useMemo(
     () =>
       snapshot
@@ -358,6 +437,8 @@ export function useInbox(
     act,
     markRead,
     markAllRead,
+    markThreadRead,
+    noteRead,
     notify,
   };
 }
@@ -487,6 +568,7 @@ function cardRow(
     runId: card.runId,
     payload: card.payload,
     backingEventIds: card.backingEventIds,
+    botId: card.botId,
     source: cardSource(card.botId, bots),
     detail: detail(card, snapshot),
   };

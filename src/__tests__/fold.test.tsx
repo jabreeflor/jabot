@@ -332,6 +332,9 @@ describe("folding a host-owned thread", () => {
     await renderApp();
     await userEvent.pointer({ keys: "[MouseRight]", target: authRow() });
     await userEvent.click(screen.getByRole("menuitem", { name: /Delete/ }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Delete thread" }),
+    );
 
     await waitFor(
       () => expect(deleteThread).toHaveBeenCalledWith({ threadId: "t-auth" }),

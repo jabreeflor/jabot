@@ -485,3 +485,58 @@ export function GaugeIcon({ className }: IconProps) {
     </Stroke>
   );
 }
+
+/** Pin a bot under Chief (JAB-006): a push-pin, point down. */
+export function PinIcon({ className }: IconProps) {
+  return (
+    <Stroke className={className} width={1.8}>
+      <path d="M9 3.5h6" />
+      <path d="M10 3.5v5.2L7 12.5v1.5h10v-1.5l-3-3.8V3.5" />
+      <path d="M12 14v6.5" />
+    </Stroke>
+  );
+}
+
+/** Unpin: the same pin, struck through, so the two read as a pair. */
+export function UnpinIcon({ className }: IconProps) {
+  return (
+    <Stroke className={className} width={1.8}>
+      <path d="M9 3.5h6" />
+      <path d="M10 3.5v5.2L7 12.5v1.5h10v-1.5l-3-3.8V3.5" />
+      <path d="M12 14v6.5" />
+      <path d="M4 4l16 16" />
+    </Stroke>
+  );
+}
+
+/** Rename: a pencil on a line. */
+export function PencilIcon({ className }: IconProps) {
+  return (
+    <Stroke className={className} width={1.8}>
+      <path d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17v3Z" />
+      <path d="M14.5 7.5l3 3" />
+    </Stroke>
+  );
+}
+
+/** Mark as read: a ring with a check in it — the dot, answered. */
+export function MarkReadIcon({ className }: IconProps) {
+  return (
+    <Stroke className={className} width={1.8}>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M8.5 12.2l2.4 2.4 4.6-4.9" />
+    </Stroke>
+  );
+}
+
+/** Replace with a different bot: two arrows trading places. */
+export function SwapIcon({ className }: IconProps) {
+  return (
+    <Stroke className={className} width={1.8}>
+      <path d="M4 8h14" />
+      <path d="M14.5 4.5L18 8l-3.5 3.5" />
+      <path d="M20 16H6" />
+      <path d="M9.5 12.5L6 16l3.5 3.5" />
+    </Stroke>
+  );
+}

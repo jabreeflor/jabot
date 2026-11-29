@@ -170,6 +170,14 @@ export interface Bot {
   image?: string | null;
   /** Unread work on this bot's standing thread — the red dot on its avatar. */
   unread?: boolean;
+  /** How many unread cards the host counts across this bot's threads. The
+      dot is `unread`; this is the number the bot menu's read sweep names. */
+  unreadCount?: number;
+  /**
+   * The bot's slot under Chief, `0` first; absent or null when it is not
+   * pinned (JAB-006). Persisted by the host, so the order survives a reload.
+   */
+  pinnedOrder?: number | null;
   /**
    * The last thing said in this bot's standing thread, as one line.
    *
@@ -401,6 +409,9 @@ export interface InboxCard {
   payload?: Record<string, unknown>;
   /** Underlying `inbox_events` IDs collapsed into this card (e.g. by a live ask). */
   backingEventIds?: readonly string[];
+  /** The bot whose thread this card is on, when a bot owns it — what lets a
+      bot's menu count and clear its own cards (JAB-007). */
+  botId?: string;
   source: CardSource;
   detail?: InboxDetail;
 }

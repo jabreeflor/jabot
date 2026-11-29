@@ -52,10 +52,14 @@ import {
   loadSidebarOpen,
   saveSidebarOpen,
 } from "./components/Sidebar";
+import { ThreadContextMenu } from "./components/ThreadContextMenu";
+import { BotContextMenu } from "./components/BotContextMenu";
+import type { MenuPosition } from "./components/ContextMenu";
 import {
-  ThreadContextMenu,
-  type MenuPosition,
-} from "./components/ThreadContextMenu";
+  ConfirmDeleteDialog,
+  RenameThreadModal,
+} from "./components/ThreadDialogs";
+import { ReplacePinnedBotModal } from "./components/ReplacePinnedBotModal";
 import {
   BOT_COLORS,
   type Bot,
@@ -135,7 +139,12 @@ type EditorState =
 /** Editing only: a *new* schedule is written as a prompt inside the Schedules
     screen (#25), so the modal never opens without a record behind it. */
 type ScheduleEditorState = { open: false } | { open: true; scheduleId: string };
-type MenuState = { thread: ThreadSummary; position: MenuPosition } | null;
+type MenuState =
+  | { kind: "thread"; thread: ThreadSummary; position: MenuPosition }
+  | { kind: "bot"; bot: Bot; position: MenuPosition }
+  | null;
+/** A thread the rename card or the delete confirmation is open on. */
+type ThreadTarget = { threadId: string; title: string } | null;
 type HostSession = ReturnType<typeof useHost>;
 
 /**
@@ -221,6 +230,13 @@ function AppShell({
   const [editorError, setEditorError] = useState<string | null>(null);
   const [createError, setCreateError] = useState<string | null>(null);
   const [menu, setMenu] = useState<MenuState>(null);
+  const [renaming, setRenaming] = useState<ThreadTarget>(null);
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<ThreadTarget>(null);
+  const [replacing, setReplacing] = useState<string | null>(null);
+  const [replaceBusy, setReplaceBusy] = useState(false);
+  const [replaceError, setReplaceError] = useState<string | null>(null);
+  const [menuError, setMenuError] = useState<string | null>(null);
   const [leaving, setLeaving] = useState<readonly string[]>([]);
   const [addFolder, setAddFolder] = useState(false);
   const [folderSettings, setFolderSettings] = useState<string | null>(null);
@@ -372,7 +388,7 @@ function AppShell({
         return;
       }
       if (event.key !== "b" && event.key !== "B") return;
-      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
       event.preventDefault();
       toggleSidebar();
     }
@@ -409,13 +425,21 @@ function AppShell({
     timers.current.push(window.setTimeout(then, LEAVE_MS));
   }
 
-  /** Let the row animate out before the data change removes it. */
-  function leaveThread(threadId: string, then: () => void) {
+  /**
+   * Let the row animate out before the data change removes it.
+   *
+   * The row stays in `leaving` — hidden — until the host has answered, not
+   * just until the call has been sent. Releasing it on send was the stale
+   * sidebar: the row slid out, then slid back in for the length of the round
+   * trip, and only vanished again when `folder/list` came back (JAB-005).
+   */
+  function leaveThread(threadId: string, then: () => Promise<unknown> | void) {
     setLeaving((ids) => [...ids, threadId]);
     setMenu(null);
     afterLeaving(() => {
-      then();
-      setLeaving((ids) => ids.filter((id) => id !== threadId));
+      void Promise.resolve(then()).finally(() =>
+        setLeaving((ids) => ids.filter((id) => id !== threadId)),
+      );
     });
   }
 
@@ -435,10 +459,11 @@ function AppShell({
         dispatch({ type: "foldThread", threadId, policy });
         return;
       }
-      void fold({ threadId, policy }).then((folded) => {
+      return fold({ threadId, policy }).then((folded) => {
         // The row is out of the sidebar; do not leave the main pane pointed at
         // a thread the user just sent away. A refused fold keeps them there.
         if (!folded) return;
+        registered.dropThread(threadId);
         bumpBoardLinks();
         setSelection((current) =>
           current.view === "thread" && current.threadId === threadId
@@ -465,8 +490,9 @@ function AppShell({
         dispatch({ type: "archiveThread", threadId });
         return;
       }
-      void archive(threadId).then((archived) => {
+      return archive(threadId).then((archived) => {
         if (!archived) return;
+        registered.dropThread(threadId);
         bumpBoardLinks();
         setSelection((current) =>
           current.view === "thread" && current.threadId === threadId
@@ -485,8 +511,11 @@ function AppShell({
         dispatch({ type: "deleteThread", threadId });
         return;
       }
-      void remove(threadId).then((deleted) => {
+      return remove(threadId).then((deleted) => {
         if (!deleted) return;
+        // Only this row goes; its siblings are not re-read into a flicker.
+        registered.dropThread(threadId);
+        inbox.reload();
         bumpBoardLinks();
         setSelection((current) =>
           current.view === "thread" && current.threadId === threadId
@@ -495,6 +524,126 @@ function AppShell({
         );
       });
     });
+  }
+
+  // ---- Row context menus (JAB-001..008) --------------------------------
+
+  /**
+   * Mark one thread read without opening it (JAB-002).
+   *
+   * One host call clears the thread's `inbox_events` *and* the synthesized
+   * bell rows that belong to it, so the sidebar dot and the bell count drop
+   * together and stay dropped after a reload.
+   */
+  function markThreadRead(threadId: string) {
+    setMenu(null);
+    const ids = unreadByThread.get(threadId) ?? [];
+    if (client && isHostThread(threadId)) {
+      void inbox.markThreadRead(threadId, ids).then((ok) => {
+        if (!ok) {
+          setMenuError("Could not mark that thread as read. Try again.");
+          return;
+        }
+        // A bot-owned thread also carries its bot's dot.
+        crew.reload();
+      });
+      return;
+    }
+    setPreviewReadIds((prev) => new Set([...prev, ...ids]));
+  }
+
+  function openRename(thread: ThreadSummary) {
+    setMenu(null);
+    setRenameError(null);
+    setRenaming({ threadId: thread.id, title: thread.title });
+  }
+
+  /** Persist a new title (JAB-003). The card stays open on a refusal. */
+  function saveRename(title: string) {
+    if (!renaming) return;
+    const { threadId } = renaming;
+    if (client && isHostThread(threadId)) {
+      setRenameError(null);
+      registered
+        .rename(threadId, title)
+        .then(() => {
+          setRenaming(null);
+          // Notification rows quote the thread's title.
+          inbox.reload();
+          bumpBoardLinks();
+        })
+        .catch((err) => setRenameError(formatError(err)));
+      return;
+    }
+    dispatch({ type: "renameThread", threadId, title });
+    setRenaming(null);
+  }
+
+  /** Delete asks first, naming the thread (JAB-005). */
+  function askDelete(thread: ThreadSummary) {
+    setMenu(null);
+    setConfirmDelete({ threadId: thread.id, title: thread.title });
+  }
+
+  function confirmDeleteThread() {
+    if (!confirmDelete) return;
+    const { threadId } = confirmDelete;
+    setConfirmDelete(null);
+    deleteThread(threadId);
+  }
+
+  function isPinnedBot(bot: Bot): boolean {
+    return bot.pinnedOrder !== undefined && bot.pinnedOrder !== null;
+  }
+
+  /** Pin or unpin, persisted with its slot order (JAB-006). */
+  function toggleBotPin(bot: Bot) {
+    setMenu(null);
+    const pinned = !isPinnedBot(bot);
+    if (client && crew.bots) {
+      crew.pin(bot.id, pinned).catch((err) => setMenuError(formatError(err)));
+      return;
+    }
+    dispatch({ type: "pinBot", botId: bot.id, pinned });
+  }
+
+  /** Every unread card on every thread this bot owns, one call (JAB-007). */
+  function markBotRead(bot: Bot) {
+    setMenu(null);
+    const ids = unreadByBot.get(bot.id) ?? [];
+    if (client && crew.bots) {
+      crew
+        .markRead(bot.id, ids)
+        .then(() => inbox.noteRead(ids))
+        .catch((err) => setMenuError(formatError(err)));
+      return;
+    }
+    dispatch({ type: "markBotRead", botId: bot.id });
+    setPreviewReadIds((prev) => new Set([...prev, ...ids]));
+  }
+
+  function openReplace(bot: Bot) {
+    setMenu(null);
+    setReplaceError(null);
+    setReplacing(bot.id);
+  }
+
+  /** Swap who sits in the pinned slot — and nothing else (JAB-008). */
+  function replacePinned(withBotId: string) {
+    if (!replacing) return;
+    const botId = replacing;
+    if (client && crew.bots) {
+      setReplaceBusy(true);
+      setReplaceError(null);
+      crew
+        .replacePin(botId, withBotId)
+        .then(() => setReplacing(null))
+        .catch((err) => setReplaceError(formatError(err)))
+        .finally(() => setReplaceBusy(false));
+      return;
+    }
+    dispatch({ type: "replacePinnedBot", botId, withBotId });
+    setReplacing(null);
   }
 
   /**
@@ -837,7 +986,17 @@ function AppShell({
     () => inbox.cards ?? (fixtures ? state.inbox : []),
     [inbox.cards, fixtures, state.inbox],
   );
-  const effectiveReadIds = client ? inbox.readIds : previewReadIds;
+  // The host's read set once there is a host; local marks only stand in for
+  // rows the host does not own (a preview build's fixtures), so both apply.
+  const effectiveReadIds = useMemo(
+    () =>
+      client
+        ? previewReadIds.size > 0
+          ? new Set([...inbox.readIds, ...previewReadIds])
+          : inbox.readIds
+        : previewReadIds,
+    [client, inbox.readIds, previewReadIds],
+  );
   const notificationFeed = useMemo(
     () =>
       buildNotificationFeed({
@@ -851,6 +1010,52 @@ function AppShell({
   const feedSummary = useMemo(
     () => summarizeNotificationFeed(notificationFeed),
     [notificationFeed],
+  );
+  // Which thread, and which bot, each unread bell row belongs to — the dots
+  // and the counts the row menus act on (JAB-002, JAB-007). Drawn from the
+  // same feed as the bell, so a row's dot and the bell can never disagree.
+  const threadBots = useMemo(() => {
+    const owners = new Map<string, string>();
+    for (const thread of hostThreads.length > 0
+      ? hostThreads
+      : fixtures
+        ? state.threads
+        : []) {
+      if (thread.botId) owners.set(thread.id, thread.botId);
+    }
+    for (const card of inboxCards) {
+      if (card.botId) owners.set(card.threadId, card.botId);
+    }
+    return owners;
+  }, [hostThreads, fixtures, state.threads, inboxCards]);
+  const unreadByThread = useMemo(
+    () => unreadIdsByThread(notificationFeed),
+    [notificationFeed],
+  );
+  const unreadByBot = useMemo(() => {
+    const byBot = new Map<string, string[]>();
+    for (const [threadId, ids] of unreadByThread) {
+      const botId = threadBots.get(threadId);
+      if (!botId) continue;
+      byBot.set(botId, [...(byBot.get(botId) ?? []), ...ids]);
+    }
+    return byBot;
+  }, [unreadByThread, threadBots]);
+  const unreadCountByThread = useMemo(
+    () => unreadItemCounts(notificationFeed, (id) => id),
+    [notificationFeed],
+  );
+  const unreadCountByBot = useMemo(
+    () => unreadItemCounts(notificationFeed, (id) => threadBots.get(id)),
+    [notificationFeed, threadBots],
+  );
+  const unreadThreadIds = useMemo(
+    () => new Set(unreadCountByThread.keys()),
+    [unreadCountByThread],
+  );
+  const unreadBotIds = useMemo(
+    () => new Set(unreadCountByBot.keys()),
+    [unreadCountByBot],
   );
   const linkableThreads = useMemo(
     () =>
@@ -912,10 +1117,13 @@ function AppShell({
     [client, inbox, notificationFeed],
   );
 
+  const replacingBot = replacing
+    ? (bots.find((bot) => bot.id === replacing) ?? null)
+    : null;
   const openBoardCount = (board.cards ?? []).filter(
     (card) => card.status !== "done",
   ).length;
-  const shellError = foldError ?? createError;
+  const shellError = foldError ?? createError ?? menuError;
 
   return (
     <div className="app-shell">
@@ -962,7 +1170,14 @@ function AppShell({
           setNewChatError(null);
           setSelection({ view: "new-chat", folderId });
         }}
-        onThreadMenu={(thread, position) => setMenu({ thread, position })}
+        onThreadMenu={(thread, position) =>
+          setMenu({ kind: "thread", thread, position })
+        }
+        onBotMenu={(bot, position) => setMenu({ kind: "bot", bot, position })}
+        unreadThreadIds={unreadThreadIds}
+        unreadBotIds={unreadBotIds}
+        menuThreadId={menu?.kind === "thread" ? menu.thread.id : null}
+        menuBotId={menu?.kind === "bot" ? menu.bot.id : null}
       />
 
       {shellError && (
@@ -973,6 +1188,7 @@ function AppShell({
             onClick={() => {
               clearFoldError();
               setCreateError(null);
+              setMenuError(null);
             }}
             aria-label="Dismiss"
           >
@@ -1194,15 +1410,75 @@ function AppShell({
         />
       )}
 
-      {menu && (
+      {menu?.kind === "thread" && (
         <ThreadContextMenu
           threadTitle={menu.thread.title}
           threadState={menu.thread.state}
+          unread={unreadThreadIds.has(menu.thread.id)}
           position={menu.position}
           onClose={() => setMenu(null)}
+          onMarkRead={() => markThreadRead(menu.thread.id)}
+          onRename={() => openRename(menu.thread)}
           onFold={(policy) => foldThread(menu.thread.id, policy)}
           onArchive={() => archiveThread(menu.thread.id)}
-          onDelete={() => deleteThread(menu.thread.id)}
+          onDelete={() => askDelete(menu.thread)}
+        />
+      )}
+
+      {menu?.kind === "bot" && (
+        <BotContextMenu
+          // The live row, so a pin that just landed reads as Unpin.
+          bot={bots.find((bot) => bot.id === menu.bot.id) ?? menu.bot}
+          unreadCount={Math.max(
+            unreadCountByBot.get(menu.bot.id) ?? 0,
+            bots.find((bot) => bot.id === menu.bot.id)?.unreadCount ?? 0,
+          )}
+          canReplace={bots.some(
+            (bot) => !bot.isChief && bot.id !== menu.bot.id,
+          )}
+          position={menu.position}
+          onClose={() => setMenu(null)}
+          onTogglePin={() => toggleBotPin(menu.bot)}
+          onMarkRead={() => markBotRead(menu.bot)}
+          onReplace={() => openReplace(menu.bot)}
+          onEdit={() => {
+            setMenu(null);
+            setEditor({ open: true, botId: menu.bot.id });
+          }}
+        />
+      )}
+
+      {renaming && (
+        <RenameThreadModal
+          title={renaming.title}
+          error={renameError}
+          onSave={saveRename}
+          onCancel={() => {
+            setRenaming(null);
+            setRenameError(null);
+          }}
+        />
+      )}
+
+      {confirmDelete && (
+        <ConfirmDeleteDialog
+          title={confirmDelete.title}
+          onConfirm={confirmDeleteThread}
+          onCancel={() => setConfirmDelete(null)}
+        />
+      )}
+
+      {replacingBot && (
+        <ReplacePinnedBotModal
+          bot={replacingBot}
+          bots={bots}
+          busy={replaceBusy}
+          error={replaceError}
+          onReplace={replacePinned}
+          onCancel={() => {
+            setReplacing(null);
+            setReplaceError(null);
+          }}
         />
       )}
     </div>
@@ -1672,3 +1948,44 @@ function formatError(err: unknown): string {
 }
 
 export default App;
+
+/**
+ * Every id a thread's unread bell rows answer to — the row's own id and its
+ * read targets — keyed by thread. What Mark as read sends so a synthesized
+ * row (a live ask, a schedule fire) clears in the same call as the cards.
+ */
+function unreadIdsByThread(
+  feed: readonly {
+    id: string;
+    threadId?: string;
+    read: boolean;
+    sleeping: boolean;
+    readTargetIds: readonly string[];
+  }[],
+): Map<string, string[]> {
+  const byThread = new Map<string, string[]>();
+  for (const item of feed) {
+    if (item.read || item.sleeping || !item.threadId) continue;
+    const ids = byThread.get(item.threadId) ?? [];
+    for (const id of [item.id, ...item.readTargetIds]) {
+      if (!ids.includes(id)) ids.push(id);
+    }
+    byThread.set(item.threadId, ids);
+  }
+  return byThread;
+}
+
+/** How many unread bell rows each key owns; rows with no key are skipped. */
+function unreadItemCounts(
+  feed: readonly { threadId?: string; read: boolean; sleeping: boolean }[],
+  keyOf: (threadId: string) => string | undefined,
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const item of feed) {
+    if (item.read || item.sleeping || !item.threadId) continue;
+    const key = keyOf(item.threadId);
+    if (!key) continue;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}

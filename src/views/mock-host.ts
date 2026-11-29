@@ -786,7 +786,11 @@ export type MockAction =
   | { type: "removeNotice"; conversationId: string; itemId: string }
   | { type: "dismissInboxCard"; cardId: string }
   | { type: "saveBot"; botId: string | null; draft: BotDraft }
-  | { type: "removeBot"; botId: string };
+  | { type: "removeBot"; botId: string }
+  | { type: "renameThread"; threadId: string; title: string }
+  | { type: "pinBot"; botId: string; pinned: boolean }
+  | { type: "replacePinnedBot"; botId: string; withBotId: string }
+  | { type: "markBotRead"; botId: string };
 
 export function mockHostReducer(
   state: MockState,
@@ -836,11 +840,75 @@ export function mockHostReducer(
     case "removeBot":
       return {
         ...state,
-        bots: state.bots.filter(
-          (bot) => bot.id !== action.botId || bot.isChief,
+        bots: withPins(
+          state.bots.filter((bot) => bot.id !== action.botId || bot.isChief),
+          pinnedIds(state.bots).filter((id) => id !== action.botId),
+        ),
+      };
+    case "renameThread": {
+      const title = action.title.trim();
+      if (!title) return state;
+      return {
+        ...state,
+        threads: state.threads.map((thread) =>
+          thread.id === action.threadId ? { ...thread, title } : thread,
+        ),
+      };
+    }
+    case "pinBot": {
+      const target = state.bots.find((bot) => bot.id === action.botId);
+      if (!target || target.isChief) return state;
+      const order = pinnedIds(state.bots).filter((id) => id !== action.botId);
+      const next =
+        action.pinned && !isPinnedBot(target)
+          ? [...order, action.botId]
+          : action.pinned
+            ? pinnedIds(state.bots)
+            : order;
+      return { ...state, bots: withPins(state.bots, next) };
+    }
+    case "replacePinnedBot": {
+      const order = pinnedIds(state.bots);
+      const slot = order.indexOf(action.botId);
+      const replacement = state.bots.find((bot) => bot.id === action.withBotId);
+      if (slot < 0 || !replacement || replacement.isChief) return state;
+      if (action.botId === action.withBotId) return state;
+      const theirs = order.indexOf(action.withBotId);
+      const next = [...order];
+      next[slot] = action.withBotId;
+      if (theirs >= 0) next[theirs] = action.botId;
+      return { ...state, bots: withPins(state.bots, next) };
+    }
+    case "markBotRead":
+      return {
+        ...state,
+        bots: state.bots.map((bot) =>
+          bot.id === action.botId
+            ? { ...bot, unread: false, unreadCount: 0 }
+            : bot,
         ),
       };
   }
+}
+
+function isPinnedBot(bot: Bot): boolean {
+  return bot.pinnedOrder !== undefined && bot.pinnedOrder !== null;
+}
+
+/** Pinned bot ids in slot order. */
+function pinnedIds(bots: readonly Bot[]): string[] {
+  return bots
+    .filter(isPinnedBot)
+    .sort((a, b) => (a.pinnedOrder ?? 0) - (b.pinnedOrder ?? 0))
+    .map((bot) => bot.id);
+}
+
+/** Rewrite every bot's slot from an ordered id list, contiguous from 0. */
+function withPins(bots: Bot[], order: readonly string[]): Bot[] {
+  return bots.map((bot) => {
+    const slot = order.indexOf(bot.id);
+    return { ...bot, pinnedOrder: slot >= 0 ? slot : null };
+  });
 }
 
 /** The id a `startThread` will produce, so the caller can select it. */

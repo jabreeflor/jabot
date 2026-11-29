@@ -11,7 +11,14 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
+import { BotContextMenu } from "../components/BotContextMenu";
 import { NewChatView } from "../components/NewChatView";
+import { ReplacePinnedBotModal } from "../components/ReplacePinnedBotModal";
+import { ThreadContextMenu } from "../components/ThreadContextMenu";
+import {
+  ConfirmDeleteDialog,
+  RenameThreadModal,
+} from "../components/ThreadDialogs";
 import { Sidebar } from "../components/Sidebar";
 import type {
   Bot,
@@ -589,5 +596,119 @@ describe("primary views", () => {
       screen.getByRole("dialog", { name: "New board card" }),
     ).toBeInTheDocument();
     await expectNoSeriousA11yViolations(container);
+  });
+
+  it("thread and bot context menus have no critical or serious violations", async () => {
+    // The sidebar with its unread dots, a pinned bot, and a row whose menu is
+    // open — the state the menus are drawn over.
+    const pinned = BOTS.map((bot) =>
+      bot.isChief ? bot : { ...bot, pinnedOrder: 0 },
+    );
+    const { container } = render(
+      <>
+        <Sidebar
+          bots={pinned}
+          folders={FOLDERS}
+          selection={{ view: "bot", botId: "chief" } as Selection}
+          inboxCount={2}
+          openPrCount={0}
+          userName="Jabree Flor"
+          hostLine=""
+          unreadThreadIds={new Set(["auth"])}
+          unreadBotIds={new Set(["code"])}
+          menuThreadId="auth"
+          onSelectBot={vi.fn()}
+          onSelectThread={vi.fn()}
+          onOpenBoard={vi.fn()}
+          onOpenInbox={vi.fn()}
+          onOpenPullRequests={vi.fn()}
+          onOpenSchedules={vi.fn()}
+          onNewChat={vi.fn()}
+          onThreadMenu={vi.fn()}
+          onBotMenu={vi.fn()}
+        />
+        <ThreadContextMenu
+          threadTitle="Auth migration"
+          threadState="active"
+          unread
+          position={{ x: 40, y: 40 }}
+          onMarkRead={vi.fn()}
+          onRename={vi.fn()}
+          onFold={vi.fn()}
+          onArchive={vi.fn()}
+          onDelete={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </>,
+    );
+    expect(screen.getByRole("menu", { name: "Auth migration" })).toBeVisible();
+    await expectNoSeriousA11yViolations(container);
+
+    const bot = render(
+      <BotContextMenu
+        bot={pinned[1]}
+        unreadCount={3}
+        position={{ x: 40, y: 40 }}
+        onTogglePin={vi.fn()}
+        onMarkRead={vi.fn()}
+        onReplace={vi.fn()}
+        onEdit={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByRole("menuitem", {
+        name: "Mark all bot threads as read (3)",
+      }),
+    ).toBeInTheDocument();
+    await expectNoSeriousA11yViolations(bot.container);
+  });
+
+  it("rename, delete-confirm and replace-bot dialogs have no critical or serious violations", async () => {
+    const rename = render(
+      <RenameThreadModal
+        title="Auth migration"
+        error="The host refused that name."
+        onSave={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByRole("dialog", { name: "Rename thread" }),
+    ).toBeInTheDocument();
+    await expectNoSeriousA11yViolations(rename.container);
+    rename.unmount();
+
+    const confirm = render(
+      <ConfirmDeleteDialog
+        title="Auth migration"
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByRole("alertdialog", { name: "Delete thread?" }),
+    ).toHaveAccessibleDescription(/Auth migration/);
+    await expectNoSeriousA11yViolations(confirm.container);
+    confirm.unmount();
+
+    const pinned = BOTS.map((bot, index) =>
+      bot.isChief ? bot : { ...bot, pinnedOrder: index - 1 },
+    );
+    const replace = render(
+      <ReplacePinnedBotModal
+        bot={pinned[1]}
+        bots={[
+          ...pinned,
+          { ...pinned[1], id: "scout", name: "Scout", pinnedOrder: null },
+        ]}
+        onReplace={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: /Scout — Not pinned/ }),
+    ).toBeInTheDocument();
+    await expectNoSeriousA11yViolations(replace.container);
   });
 });
