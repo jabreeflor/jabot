@@ -265,6 +265,7 @@ mod tests {
                 use_checkout: None,
                 base_ref: None,
                 model: None,
+                harnesses: None,
             })
             .expect("thread/open");
         (dir, session)

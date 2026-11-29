@@ -19,12 +19,15 @@ import { useCallback, useEffect, useState } from "react";
 import { Conversation } from "../components/Conversation";
 import { ConversationSummary } from "../components/ConversationSummary";
 import { canFold, FoldButton } from "../components/FoldButton";
-import { HarnessChip } from "../components/HarnessChip";
 import { ModelChip, initialModel } from "../components/ModelChip";
 import { HostPicker } from "../components/HostPicker";
 import { BranchIcon, CodeSessionIcon } from "../components/Icon";
 import type { OnInteract } from "../components/InteractionCards";
 import { threadStatus, type ThreadStatus } from "../components/status";
+import {
+  HarnessChipGroup,
+  threadHarnesses,
+} from "../components/ThreadHarnesses";
 import type {
   FoldPolicy,
   HarnessCard,
@@ -55,6 +58,8 @@ export function ThreadView({
   onReact,
   onPickHost,
   onFold,
+  onUnarchive,
+  participatingHarnesses,
   status,
   busy,
   queued,
@@ -91,6 +96,10 @@ export function ThreadView({
   /** Fold this thread from the chat itself — "Disappear until done" without
       going back to the sidebar to right-click the row you are looking at. */
   onFold?: (policy?: FoldPolicy) => void;
+  /** Restore an archived thread back to active (JAB-018). */
+  onUnarchive?: () => void;
+  /** Additional participating harness IDs reported by `thread/state` (JAB-019). */
+  participatingHarnesses?: readonly string[];
   /** Live status from the stream, when there is one. Falls back to the row's
       own run state — which is all a fixture-backed thread has. */
   status?: ThreadStatus;
@@ -135,6 +144,7 @@ export function ThreadView({
   const threadHarness = harnesses.find(
     (harness) => harness.id === thread.harnessId,
   );
+  const allHarnesses = threadHarnesses(thread, participatingHarnesses);
 
   return (
     <Conversation
@@ -149,13 +159,23 @@ export function ThreadView({
             threadId={thread.id}
             onOpenPullRequest={onOpenPullRequest}
           />
-          <HarnessChip harnessId={thread.harnessId} harnesses={harnesses} />
+          <HarnessChipGroup harnessIds={allHarnesses} harnesses={harnesses} />
           {worktreePath && (
             <WorktreeChip worktreePath={worktreePath} branch={branch} />
           )}
           <span className="status" data-tone={line.tone}>
             {line.label}
           </span>
+          {thread.state === "archived" && onUnarchive && (
+            <button
+              type="button"
+              className="resume-btn"
+              onClick={onUnarchive}
+              title="Restore this archived thread to the active list"
+            >
+              Unarchive
+            </button>
+          )}
           <HostPicker host={host} onPick={onPickHost} />
           {onResume && detached && (
             <button
@@ -407,6 +427,7 @@ export function LiveThreadView({
   host,
   onPickHost,
   onFold,
+  onUnarchive,
   onOpenPullRequest,
   onOpenThread,
 }: {
@@ -416,6 +437,7 @@ export function LiveThreadView({
   host: HostTarget;
   onPickHost?: (hostId: string) => void;
   onFold?: (policy?: FoldPolicy) => void;
+  onUnarchive?: () => void;
   onOpenPullRequest?: (url?: string) => void;
   /** Navigate to another Code thread — a branch, or the source it came from. */
   onOpenThread?: (threadId: string) => void;
@@ -527,6 +549,8 @@ export function LiveThreadView({
       onReact={react}
       onPickHost={onPickHost}
       onFold={onFold}
+      onUnarchive={onUnarchive}
+      participatingHarnesses={facts?.harnesses}
       status={streamStatus(stream, threadStatus(thread))}
       busy={stream.busy}
       queued={stream.queued}
@@ -580,6 +604,7 @@ interface ThreadFacts {
   branch?: string;
   branchedFrom?: BranchedFromView;
   model?: string | null;
+  harnesses?: string[];
 }
 
 function factsOf(state: ThreadStateResult): ThreadFacts {
@@ -590,6 +615,7 @@ function factsOf(state: ThreadStateResult): ThreadFacts {
     branch: state.branch,
     branchedFrom: state.branchedFrom,
     model: state.model ?? "",
+    harnesses: state.harnesses,
   };
 }
 

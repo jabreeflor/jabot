@@ -21,10 +21,15 @@ import { Conversation } from "../components/Conversation";
 import { GearIcon } from "../components/Icon";
 import { HostPicker } from "../components/HostPicker";
 import type { OnInteract } from "../components/InteractionCards";
+import {
+  HarnessChipGroup,
+  threadHarnesses,
+} from "../components/ThreadHarnesses";
 import type {
   Bot,
   BotDraft,
   BotTemplate,
+  HarnessCard,
   HostTarget,
   TranscriptItem,
 } from "../components/types";
@@ -42,6 +47,8 @@ import { useThreadTranscript } from "./transcript";
 export function ChatView({
   bot,
   bots = [],
+  harnesses,
+  participatingHarnesses,
   templates = [],
   pendingDraft = null,
   host,
@@ -65,6 +72,10 @@ export function ChatView({
   bot: Bot;
   /** The crew, for presence pills and @mentions. */
   bots?: readonly Bot[];
+  /** Harness catalog for participating-harness header pills (JAB-019). */
+  harnesses?: readonly HarnessCard[];
+  /** Participating harnesses reported by the bot's standing thread (JAB-019). */
+  participatingHarnesses?: readonly string[];
   templates?: readonly BotTemplate[];
   pendingDraft?: BotDraftView | null;
   host: HostTarget;
@@ -198,6 +209,15 @@ export function ChatView({
       header={
         <div className="chat-head">
           <AgentPill bot={bot} variant="title" state={runState} />
+          {harnesses && harnesses.length > 0 && (
+            <HarnessChipGroup
+              harnessIds={threadHarnesses({
+                harnessId: bot.harnessId,
+                harnesses: participatingHarnesses,
+              })}
+              harnesses={harnesses}
+            />
+          )}
           {others.length > 0 && onSelectBot && (
             <div
               className="agent-presence"
@@ -274,6 +294,7 @@ export function LiveChatView({
   client,
   bot,
   bots,
+  harnesses,
   templates,
   pendingDraft,
   host,
@@ -287,6 +308,7 @@ export function LiveChatView({
   client: HostClient;
   bot: Bot;
   bots?: readonly Bot[];
+  harnesses?: readonly HarnessCard[];
   templates?: readonly BotTemplate[];
   pendingDraft?: BotDraftView | null;
   host: HostTarget;
@@ -298,15 +320,22 @@ export function LiveChatView({
   onReviewDraft?: (draftId: string) => void;
 }) {
   const [threadId, setThreadId] = useState<string | null>(null);
+  const [threadHarnessesList, setThreadHarnessesList] = useState<
+    readonly string[] | undefined
+  >(undefined);
   const [openError, setOpenError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     setThreadId(null);
+    setThreadHarnessesList(undefined);
     setOpenError(null);
     (async () => client.botThread({ botId: bot.id }))()
       .then((thread) => {
-        if (!cancelled) setThreadId(thread.threadId);
+        if (!cancelled) {
+          setThreadId(thread.threadId);
+          setThreadHarnessesList(thread.harnesses);
+        }
       })
       .catch((err: unknown) => {
         // Said rather than swallowed: without a thread there is no
@@ -328,6 +357,8 @@ export function LiveChatView({
     <ChatView
       bot={bot}
       bots={bots}
+      harnesses={harnesses}
+      participatingHarnesses={threadHarnessesList}
       templates={templates}
       pendingDraft={pendingDraft}
       host={host}

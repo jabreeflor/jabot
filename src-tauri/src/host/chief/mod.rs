@@ -200,6 +200,11 @@ impl HostSession {
         let thread = self
             .open_standing_thread(&target)
             .map_err(|err| format!("could not open {}'s thread: {err}", target.name))?;
+        if let Some(from_harness) = self.thread_harness(from_thread) {
+            if let Some(store) = self.store.as_ref() {
+                let _ = store.record_thread_harness(&thread.thread_id, &from_harness);
+            }
+        }
 
         let handoff = self.record_handoff(NewHandoff {
             kind: KIND_HANDOFF.to_string(),
@@ -275,6 +280,7 @@ impl HostSession {
                 use_checkout: Some(false),
                 base_ref,
                 model: None,
+                harnesses: self.thread_harness(from_thread).map(|h| vec![h]),
             })
             .map_err(|err| format!("could not start a session in {}: {err}", folder.name))?;
 

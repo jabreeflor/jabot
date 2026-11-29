@@ -1,0 +1,121 @@
+/**
+ * End-to-end host contract for JAB-017 (folderless thread visibility),
+ * JAB-018 (archived threads + bot associations in `folder/list`), and
+ * JAB-019 (multi-harness tracking across open, branch, and restart).
+ */
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import { HostClient } from "../../src/host/client";
+import { FOLDER_SCRATCH } from "../../src/host/protocol";
+import { fakeAcpRuntime, HostdProcess } from "../support/hostd";
+
+const running: HostdProcess[] = [];
+const tempDirs: string[] = [];
+
+async function connectWithDataDir(dataDir: string) {
+  const host = new HostdProcess({ dataDir });
+  running.push(host);
+  const client = new HostClient(host);
+  await client.connect();
+  const hello = await client.hello();
+  return { host, client, hello };
+}
+
+afterEach(async () => {
+  await Promise.all(running.splice(0).map((h) => h.dispose()));
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("folderless threads, archived listing, and participating harnesses", () => {
+  it("persists unfoldered threads, archived threads, and multi-harness tracking across restart", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "jabot-pr5-e2e-"));
+    tempDirs.push(dataDir);
+
+    const first = await connectWithDataDir(dataDir);
+    expect(first.hello.methods).toContain(FOLDER_SCRATCH);
+
+    const scratch = await first.client.scratchWorkspace();
+    expect(scratch.path).toBeTruthy();
+
+    // 1. Folderless multi-harness thread appears in unfolderedThreads
+    const opened = await first.client.openThread({
+      threadId: "t-quick-e2e",
+      title: "heyyy",
+      cwd: scratch.path,
+      harnessId: "claude",
+      harnesses: ["claude", "agy"],
+      botId: "chief",
+      runtime: fakeAcpRuntime(),
+    });
+    expect(opened.harnesses).toEqual(["claude", "agy"]);
+
+    // 2. Standing bot thread stays out of unfolderedThreads
+    const standing = await first.client.botThread({ botId: "chief" });
+    expect(standing.threadId.startsWith("bot-")).toBe(true);
+
+    // 3. Branching a folderless multi-harness thread preserves harnesses & visibility
+    await first.client.prompt({
+      threadId: "t-quick-e2e",
+      content: "hello from e2e",
+    });
+    const transcript = await first.client.threadTranscript({
+      threadId: "t-quick-e2e",
+    });
+    const branched = await first.client.branchThread({
+      threadId: "t-quick-e2e",
+      throughSeq: transcript.headSeq,
+    });
+    expect(branched.harnesses).toEqual(["claude", "agy"]);
+
+    // 4. Archiving moves the branch into archivedThreads
+    await first.client.archiveThread({ threadId: branched.threadId });
+
+    const beforeRestart = await first.client.listFolders();
+    expect(beforeRestart.unfolderedThreads?.map((t) => t.threadId)).toEqual([
+      "t-quick-e2e",
+    ]);
+    expect(beforeRestart.unfolderedThreads?.[0].harnesses).toEqual([
+      "claude",
+      "agy",
+    ]);
+    expect(beforeRestart.unfolderedThreads?.[0].botIds).toEqual(["chief"]);
+    expect(beforeRestart.archivedThreads?.map((t) => t.threadId)).toEqual([
+      branched.threadId,
+    ]);
+    expect(beforeRestart.archivedThreads?.[0].harnesses).toEqual([
+      "claude",
+      "agy",
+    ]);
+
+    // 5. Full host restart preserves unfoldered threads, archived threads, and harnesses
+    await first.host.dispose();
+    running.pop();
+
+    const second = await connectWithDataDir(dataDir);
+    const afterRestart = await second.client.listFolders();
+    expect(afterRestart.unfolderedThreads?.map((t) => t.threadId)).toEqual([
+      "t-quick-e2e",
+    ]);
+    expect(afterRestart.unfolderedThreads?.[0].harnesses).toEqual([
+      "claude",
+      "agy",
+    ]);
+    expect(afterRestart.archivedThreads?.map((t) => t.threadId)).toEqual([
+      branched.threadId,
+    ]);
+
+    // 6. Reopening an archived thread restores it to unfolderedThreads
+    await second.client.reopenThread({ threadId: branched.threadId });
+    const afterReopen = await second.client.listFolders();
+    expect(
+      afterReopen.unfolderedThreads?.map((t) => t.threadId).sort(),
+    ).toEqual(["t-quick-e2e", branched.threadId].sort());
+    expect(afterReopen.archivedThreads ?? []).toHaveLength(0);
+  });
+});

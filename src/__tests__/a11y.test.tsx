@@ -711,4 +711,82 @@ describe("primary views", () => {
     ).toBeInTheDocument();
     await expectNoSeriousA11yViolations(replace.container);
   });
+
+  it("expanded side-rail thread filters, folderless rows, and multi-harness views have no critical or serious violations", async () => {
+    const unfoldered: ThreadSummary[] = [
+      {
+        id: "quick-1",
+        folderId: null,
+        botId: "chief",
+        botIds: ["chief"],
+        harnessId: "claude",
+        harnesses: ["claude", "agy"],
+        title: "heyyy",
+        state: "active",
+        foldPolicy: "default",
+        runState: "succeeded",
+      },
+    ];
+    const archived: ThreadSummary[] = [
+      {
+        id: "arch-1",
+        folderId: "jabot-app",
+        botId: "code",
+        botIds: ["code"],
+        harnessId: "codex",
+        harnesses: ["codex", "claude"],
+        title: "Old spike",
+        state: "archived",
+        foldPolicy: "default",
+        runState: "succeeded",
+      },
+    ];
+    const sidebar = render(
+      <Sidebar
+        bots={BOTS}
+        folders={FOLDERS}
+        unfolderedThreads={unfoldered}
+        archivedThreads={archived}
+        harnesses={HARNESSES}
+        unreadThreadIds={new Set(["quick-1"])}
+        selection={{ view: "thread", threadId: "quick-1" }}
+        inboxCount={1}
+        openPrCount={1}
+        userName="Jabree Flor"
+        hostLine=""
+        onSelectBot={vi.fn()}
+        onSelectThread={vi.fn()}
+        onOpenBoard={vi.fn()}
+        onOpenInbox={vi.fn()}
+        onOpenPullRequests={vi.fn()}
+        onOpenSchedules={vi.fn()}
+        onNewChat={vi.fn()}
+        onThreadMenu={vi.fn()}
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Filters" }));
+    await userEvent.click(screen.getByRole("button", { name: /Unread/ }));
+    expect(
+      screen.getByRole("region", { name: "Thread filters" }),
+    ).toBeInTheDocument();
+    await expectNoSeriousA11yViolations(sidebar.container);
+    sidebar.unmount();
+
+    const multiThread = render(
+      <ThreadView
+        thread={archived[0]}
+        harnesses={HARNESSES}
+        host={HOST}
+        items={THREAD_ITEMS.slice(0, 3)}
+        onSend={vi.fn()}
+        onUnarchive={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByRole("group", {
+        name: "Participating harnesses: Codex, Claude Code",
+      }),
+    ).toBeInTheDocument();
+    await expectNoSeriousA11yViolations(multiThread.container);
+  });
 });

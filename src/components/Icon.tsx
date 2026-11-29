@@ -540,3 +540,12 @@ export function SwapIcon({ className }: IconProps) {
     </Stroke>
   );
 }
+
+/** Side-rail thread filters funnel (JAB-018). */
+export function FilterIcon({ className }: IconProps) {
+  return (
+    <Stroke className={className} width={1.8}>
+      <path d="M3.5 5h17l-6.5 7.6V19l-4-2v-4.4L3.5 5Z" />
+    </Stroke>
+  );
+}

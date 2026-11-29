@@ -72,6 +72,10 @@ impl HostSession {
             })
             .unwrap_or_else(|| source.cwd.clone());
         let runtime = serde_json::from_str::<RuntimeSpec>(&source.runtime_json).ok();
+        let source_harnesses = self
+            .store_or_err()?
+            .list_thread_harnesses(&source.id, &source.harness_id)
+            .map_err(store_error)?;
         let opened = self.thread_open(ThreadOpenParams {
             effort: None,
             permission_mode: None,
@@ -86,6 +90,7 @@ impl HostSession {
             use_checkout: None,
             base_ref: None,
             model: None,
+            harnesses: Some(source_harnesses),
         })?;
         let child_id = opened.thread_id.clone();
 
@@ -251,6 +256,7 @@ mod tests {
                 use_checkout: None,
                 base_ref: None,
                 model: None,
+                harnesses: None,
             })
             .unwrap();
     }

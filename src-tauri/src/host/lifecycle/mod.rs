@@ -212,6 +212,14 @@ impl HostSession {
                 }
                 return Err(store_error(err));
             }
+            if let Some(extra_harnesses) = params.harnesses.as_ref() {
+                let store = self.store_or_err()?;
+                for harness in extra_harnesses {
+                    store
+                        .record_thread_harness(&thread_id, harness)
+                        .map_err(store_error)?;
+                }
+            }
             self.persist_last_model(
                 &params.harness_id,
                 params
@@ -375,6 +383,9 @@ impl HostSession {
         let unread = store
             .count_unread_inbox(Some(&row.id))
             .map_err(store_error)?;
+        let harnesses = store
+            .list_thread_harnesses(&row.id, &row.harness_id)
+            .map_err(store_error)?;
         let process = self.process_view(&row);
         // Where this work came from, when a bot sent it rather than the human
         // (#24). One indexed lookup, and it is the only place a reader of a
@@ -400,6 +411,7 @@ impl HostSession {
             branch: row.branch.clone(),
             host_id: row.host_id.clone(),
             harness_id: row.harness_id.clone(),
+            harnesses,
             model: serde_json::from_str::<Value>(&row.runtime_json)
                 .ok()
                 .and_then(|runtime| {

@@ -78,6 +78,7 @@ pub const TOOLS_LIST: &str = "tools/list";
 pub const TOOLS_CONNECT: &str = "tools/connect";
 pub const TOOLS_DISCONNECT: &str = "tools/disconnect";
 pub const FOLDER_LIST: &str = "folder/list";
+pub const FOLDER_SCRATCH: &str = "folder/scratch";
 pub const FOLDER_REGISTER: &str = "folder/register";
 pub const FOLDER_UPDATE: &str = "folder/update";
 
@@ -157,6 +158,7 @@ pub const CLIENT_METHODS: &[&str] = &[
     TOOLS_CONNECT,
     TOOLS_DISCONNECT,
     FOLDER_LIST,
+    FOLDER_SCRATCH,
     FOLDER_REGISTER,
     FOLDER_UPDATE,
     FOLDER_FORGET,
@@ -705,6 +707,10 @@ pub struct ThreadOpenParams {
     /// Host-selected `provider/model` for harnesses that expose one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Additional participating harness ids for multi-harness threads (JAB-019).
+    /// Always merged with `harness_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harnesses: Option<Vec<String>>,
 }
 
 /// Pick the model for an existing thread (#296). Empty / omitted means the
@@ -971,6 +977,9 @@ pub struct ThreadStateResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host_id: Option<String>,
     pub harness_id: String,
+    /// All participating harnesses on this thread in first-seen order (JAB-019).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub harnesses: Vec<String>,
     /// Host-selected model from `runtime_json`, when one is pinned.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -2033,7 +2042,13 @@ pub struct FolderThreadView {
     pub thread_id: String,
     pub folder_id: Option<String>,
     pub bot_id: Option<String>,
+    /// All bots associated with this thread (own `bot_id` + handoffs) (JAB-018).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bot_ids: Vec<String>,
     pub harness_id: String,
+    /// All participating harnesses on this thread in first-seen order (JAB-019).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub harnesses: Vec<String>,
     pub title: String,
     pub state: String,
     pub fold_policy: FoldPolicy,
@@ -2081,6 +2096,19 @@ pub struct FolderView {
 #[serde(rename_all = "camelCase")]
 pub struct FolderListResult {
     pub folders: Vec<FolderView>,
+    /// Active and resurfaced non-standing threads without a registered folder (JAB-017).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unfoldered_threads: Vec<FolderThreadView>,
+    /// Archived non-standing threads, foldered or unfoldered (JAB-018).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub archived_threads: Vec<FolderThreadView>,
+}
+
+/// Allocated scratch workspace path for a folderless session (JAB-017).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderScratchResult {
+    pub path: String,
 }
 
 /// Register a directory. The host probes git once, here, and writes the answer

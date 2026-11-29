@@ -46,14 +46,44 @@ export function folderRow(folder: FolderView): FolderWithThreads {
   };
 }
 
+export function normalizeHarnesses(
+  primary: string,
+  listed?: readonly string[],
+): string[] {
+  const result: string[] = [];
+  for (const id of listed ?? []) {
+    const trimmed = id.trim();
+    if (trimmed && !result.includes(trimmed)) result.push(trimmed);
+  }
+  const main = primary.trim();
+  if (main && !result.includes(main)) result.unshift(main);
+  return result;
+}
+
+export function normalizeBotIds(
+  botId: string | null | undefined,
+  listed?: readonly string[],
+): string[] {
+  const result: string[] = [];
+  if (botId?.trim()) result.push(botId.trim());
+  for (const id of listed ?? []) {
+    const trimmed = id.trim();
+    if (trimmed && !result.includes(trimmed)) result.push(trimmed);
+  }
+  return result;
+}
+
 export function threadRow(thread: FolderThreadView): ThreadSummary {
+  const botId = thread.botId ?? null;
   return {
     id: thread.threadId,
     folderId: thread.folderId ?? null,
-    botId: thread.botId ?? null,
+    botId,
+    botIds: normalizeBotIds(botId, thread.botIds),
     harnessId: thread.harnessId,
+    harnesses: normalizeHarnesses(thread.harnessId, thread.harnesses),
     title: thread.title,
-    state: sidebarState(thread.state),
+    state: threadOverlayState(thread.state),
     foldPolicy: thread.foldPolicy,
     runState: thread.runState ?? null,
     preview: thread.preview,
@@ -64,13 +94,30 @@ export function threadRow(thread: FolderThreadView): ThreadSummary {
     looks a selected thread up in. */
 export function allThreads(
   folders: readonly FolderWithThreads[],
+  extra: readonly ThreadSummary[] = [],
 ): ThreadSummary[] {
-  return folders.flatMap((folder) => folder.threads);
+  const seen = new Set<string>();
+  const combined: ThreadSummary[] = [];
+  for (const thread of [
+    ...folders.flatMap((folder) => folder.threads),
+    ...extra,
+  ]) {
+    if (seen.has(thread.id)) continue;
+    seen.add(thread.id);
+    combined.push(thread);
+  }
+  return combined;
 }
+
+export type DropScope = "active" | "archived" | "all";
 
 export interface RegisteredFolders {
   /** `null` until the host answers; `[]` means nothing is registered yet. */
   folders: FolderWithThreads[] | null;
+  /** Active and resurfaced non-standing threads without a registered folder (JAB-017). */
+  unfolderedThreads: ThreadSummary[];
+  /** Archived non-standing threads, foldered or unfoldered (JAB-018). */
+  archivedThreads: ThreadSummary[];
   /** Why the last load failed, for the row that would otherwise be blank. */
   error: string | null;
   reload: () => void;
@@ -93,24 +140,30 @@ export interface RegisteredFolders {
   /** `thread/rename` (JAB-003). Resolves with the title the host stored, or
       throws its refusal so the rename card can stay open and say why. */
   rename: (threadId: string, title: string) => Promise<string>;
+  /** Immediately place a newly created or reopened thread into the sidebar
+      ahead of the next `folder/list` round trip (JAB-017). */
+  upsertThread: (thread: ThreadSummary) => void;
   /** Take a thread off the sidebar now, ahead of the re-list — a deleted,
       archived or folded row must not reappear for the length of a round
       trip (JAB-005). Siblings are untouched. */
-  dropThread: (threadId: string) => void;
+  dropThread: (threadId: string, scope?: DropScope) => void;
 }
 
 export function useFolders(client: HostClient | null): RegisteredFolders {
   const [folders, setFolders] = useState<FolderWithThreads[] | null>(null);
+  const [unfolderedThreads, setUnfolderedThreads] = useState<ThreadSummary[]>(
+    [],
+  );
+  const [archivedThreads, setArchivedThreads] = useState<ThreadSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
   // Bumped to re-run the load: the sidebar has to redraw after a registration
   // or a new thread, and both happen outside this hook.
   const [generation, setGeneration] = useState(0);
   // Rows taken off the sidebar ahead of the host's re-list (`dropThread`).
-  // A list that was already in flight when the row went can still carry it;
-  // each id is filtered until a list arrives without it, then forgotten — so
-  // a thread that legitimately comes back later (an archived one reopened
-  // from the Inbox) is not hidden forever.
-  const dropped = useRef(new Set<string>());
+  // Tracked separately for active vs archived lists so archiving a thread
+  // suppresses stale active copies without hiding it from the Archived list.
+  const droppedActive = useRef(new Set<string>());
+  const droppedArchived = useRef(new Set<string>());
 
   useEffect(() => {
     if (!client) return;
@@ -121,7 +174,19 @@ export function useFolders(client: HostClient | null): RegisteredFolders {
     (async () => client.listFolders())()
       .then((result) => {
         if (cancelled) return;
-        setFolders(withoutDropped(folderRows(result), dropped.current));
+        const nextFolders = folderRows(result);
+        const nextUnfoldered = (result.unfolderedThreads ?? []).map(threadRow);
+        const nextArchived = (result.archivedThreads ?? []).map(threadRow);
+        const filteredActive = withoutDroppedActive(
+          nextFolders,
+          nextUnfoldered,
+          droppedActive.current,
+        );
+        setFolders(filteredActive.folders);
+        setUnfolderedThreads(filteredActive.unfoldered);
+        setArchivedThreads(
+          withoutDroppedThreads(nextArchived, droppedArchived.current),
+        );
         setError(null);
       })
       .catch((err: unknown) => {
@@ -166,18 +231,86 @@ export function useFolders(client: HostClient | null): RegisteredFolders {
       // The row takes the host's spelling (trimmed) on the click, not on the
       // next re-list.
       setFolders((rows) => patchThread(rows, threadId, { title: state.title }));
+      setUnfolderedThreads((rows) =>
+        patchThreadList(rows, threadId, { title: state.title }),
+      );
+      setArchivedThreads((rows) =>
+        patchThreadList(rows, threadId, { title: state.title }),
+      );
       reload();
       return state.title;
     },
     [client, reload],
   );
 
-  const dropThread = useCallback((threadId: string) => {
-    dropped.current.add(threadId);
-    setFolders((rows) => removeThread(rows, threadId));
+  const upsertThread = useCallback((thread: ThreadSummary) => {
+    if (thread.state === "archived") {
+      droppedArchived.current.delete(thread.id);
+      setArchivedThreads((rows) => [
+        thread,
+        ...rows.filter((row) => row.id !== thread.id),
+      ]);
+      return;
+    }
+    droppedActive.current.delete(thread.id);
+    setArchivedThreads((rows) => rows.filter((row) => row.id !== thread.id));
+    if (thread.folderId) {
+      setFolders((rows) => {
+        if (!rows) return rows;
+        const found = rows.some((folder) => folder.id === thread.folderId);
+        if (!found) return rows;
+        return rows.map((folder) =>
+          folder.id === thread.folderId
+            ? {
+                ...folder,
+                threads: [
+                  thread,
+                  ...folder.threads.filter((row) => row.id !== thread.id),
+                ],
+              }
+            : folder,
+        );
+      });
+      setUnfolderedThreads((rows) =>
+        rows.filter((row) => row.id !== thread.id),
+      );
+      return;
+    }
+    setUnfolderedThreads((rows) => [
+      thread,
+      ...rows.filter((row) => row.id !== thread.id),
+    ]);
   }, []);
 
-  return { folders, error, reload, register, update, rename, dropThread };
+  const dropThread = useCallback(
+    (threadId: string, scope: DropScope = "all") => {
+      if (scope === "active" || scope === "all") {
+        droppedActive.current.add(threadId);
+        setFolders((rows) => removeThread(rows, threadId));
+        setUnfolderedThreads((rows) =>
+          rows.filter((row) => row.id !== threadId),
+        );
+      }
+      if (scope === "archived" || scope === "all") {
+        droppedArchived.current.add(threadId);
+        setArchivedThreads((rows) => rows.filter((row) => row.id !== threadId));
+      }
+    },
+    [],
+  );
+
+  return {
+    folders,
+    unfolderedThreads,
+    archivedThreads,
+    error,
+    reload,
+    register,
+    update,
+    rename,
+    upsertThread,
+    dropThread,
+  };
 }
 
 /**
@@ -188,16 +321,54 @@ export function withoutDropped(
   rows: FolderWithThreads[],
   dropped: Set<string>,
 ): FolderWithThreads[] {
+  return withoutDroppedActive(rows, [], dropped).folders;
+}
+
+function withoutDroppedActive(
+  rows: FolderWithThreads[],
+  unfoldered: ThreadSummary[],
+  dropped: Set<string>,
+): { folders: FolderWithThreads[]; unfoldered: ThreadSummary[] } {
+  if (dropped.size === 0) return { folders: rows, unfoldered };
+  const listed = new Set([
+    ...rows.flatMap((f) => f.threads.map((t) => t.id)),
+    ...unfoldered.map((t) => t.id),
+  ]);
+  for (const id of [...dropped]) {
+    if (!listed.has(id)) dropped.delete(id);
+  }
+  if (dropped.size === 0) return { folders: rows, unfoldered };
+  return {
+    folders: rows.map((folder) => ({
+      ...folder,
+      threads: folder.threads.filter((thread) => !dropped.has(thread.id)),
+    })),
+    unfoldered: unfoldered.filter((thread) => !dropped.has(thread.id)),
+  };
+}
+
+function withoutDroppedThreads(
+  rows: ThreadSummary[],
+  dropped: Set<string>,
+): ThreadSummary[] {
   if (dropped.size === 0) return rows;
-  const listed = new Set(rows.flatMap((f) => f.threads.map((t) => t.id)));
+  const listed = new Set(rows.map((row) => row.id));
   for (const id of [...dropped]) {
     if (!listed.has(id)) dropped.delete(id);
   }
   if (dropped.size === 0) return rows;
-  return rows.map((folder) => ({
-    ...folder,
-    threads: folder.threads.filter((thread) => !dropped.has(thread.id)),
-  }));
+  return rows.filter((row) => !dropped.has(row.id));
+}
+
+function patchThreadList(
+  rows: ThreadSummary[],
+  threadId: string,
+  patch: Partial<ThreadSummary>,
+): ThreadSummary[] {
+  if (!rows.some((thread) => thread.id === threadId)) return rows;
+  return rows.map((thread) =>
+    thread.id === threadId ? { ...thread, ...patch } : thread,
+  );
 }
 
 /** The same folder list with one thread's fields replaced. */
@@ -235,10 +406,12 @@ export function removeThread(
   );
 }
 
-/** `folder/list` returns only the two states the sidebar draws. Anything else
-    would be a host bug; showing the row as active is the harmless reading. */
-function sidebarState(state: ThreadOverlayState): ThreadState {
-  return state === "resurfaced" ? "resurfaced" : "active";
+/** Preserve archived/folded/resurfaced from wire `ThreadOverlayState`. */
+function threadOverlayState(state: ThreadOverlayState): ThreadState {
+  if (state === "resurfaced" || state === "archived" || state === "folded") {
+    return state;
+  }
+  return "active";
 }
 
 /**
@@ -303,18 +476,22 @@ export function useHostThread(
 }
 
 /** `thread/state` in the shape the sidebar and the thread view already read. */
-function threadRowFromState(state: ThreadStateResult): ThreadSummary {
+export function threadRowFromState(state: ThreadStateResult): ThreadSummary {
   const overlay: ThreadState =
     state.state === "folded" ||
     state.state === "resurfaced" ||
     state.state === "archived"
       ? state.state
       : "active";
+  const botId = state.botId ?? null;
+  const handoffBots = state.handoff?.fromBotId ? [state.handoff.fromBotId] : [];
   return {
     id: state.threadId,
     folderId: state.folderId ?? null,
-    botId: state.botId ?? null,
+    botId,
+    botIds: normalizeBotIds(botId, handoffBots),
     harnessId: state.harnessId,
+    harnesses: normalizeHarnesses(state.harnessId, state.harnesses),
     title: state.title,
     state: overlay,
     foldPolicy: state.foldPolicy,

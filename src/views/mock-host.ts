@@ -775,6 +775,7 @@ export type MockAction =
   | { type: "startThread"; draft: NewChatDraft }
   | { type: "foldThread"; threadId: string; policy?: FoldPolicy }
   | { type: "archiveThread"; threadId: string }
+  | { type: "reopenThread"; threadId: string }
   | { type: "deleteThread"; threadId: string }
   | { type: "sendMessage"; conversationId: string; text: string }
   | {
@@ -807,6 +808,15 @@ export function mockHostReducer(
         threads: state.threads.map((thread) =>
           thread.id === action.threadId
             ? { ...thread, state: "archived" }
+            : thread,
+        ),
+      };
+    case "reopenThread":
+      return {
+        ...state,
+        threads: state.threads.map((thread) =>
+          thread.id === action.threadId
+            ? { ...thread, state: "active" }
             : thread,
         ),
       };
@@ -1167,6 +1177,20 @@ export function sidebarFolders(state: MockState): FolderWithThreads[] {
         (thread.state === "active" || thread.state === "resurfaced"),
     ),
   }));
+}
+
+/** Active and resurfaced threads that do not belong to any folder (JAB-017). */
+export function sidebarUnfolderedThreads(state: MockState): ThreadSummary[] {
+  return state.threads.filter(
+    (thread) =>
+      thread.folderId === null &&
+      (thread.state === "active" || thread.state === "resurfaced"),
+  );
+}
+
+/** Archived threads, foldered or unfoldered (JAB-018). */
+export function sidebarArchivedThreads(state: MockState): ThreadSummary[] {
+  return state.threads.filter((thread) => thread.state === "archived");
 }
 
 /** The red badge, for a shell with no host answer yet. Once `inbox/list` has

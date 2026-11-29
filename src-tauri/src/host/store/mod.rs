@@ -334,6 +334,43 @@ impl Store {
         overlay::list_folder_threads(&self.conn, folder_id)
     }
 
+    /// Active and resurfaced non-standing threads with no folder (JAB-017).
+    pub fn list_unfoldered_threads(&self) -> Result<Vec<ThreadRow>, StoreError> {
+        overlay::list_unfoldered_threads(&self.conn)
+    }
+
+    /// Archived non-standing threads, foldered or unfoldered (JAB-018).
+    pub fn list_archived_threads(&self) -> Result<Vec<ThreadRow>, StoreError> {
+        overlay::list_archived_threads(&self.conn)
+    }
+
+    /// Record a harness participating in a thread (JAB-019).
+    pub fn record_thread_harness(
+        &self,
+        thread_id: &str,
+        harness_id: &str,
+    ) -> Result<(), StoreError> {
+        overlay::record_thread_harness(&self.conn, thread_id, harness_id)
+    }
+
+    /// Participating harnesses for a thread, in first-seen order (JAB-019).
+    pub fn list_thread_harnesses(
+        &self,
+        thread_id: &str,
+        primary_harness_id: &str,
+    ) -> Result<Vec<String>, StoreError> {
+        overlay::list_thread_harnesses(&self.conn, thread_id, primary_harness_id)
+    }
+
+    /// Distinct bot ids associated with a thread (own + handoffs) (JAB-018).
+    pub fn list_thread_bot_ids(
+        &self,
+        thread_id: &str,
+        own_bot_id: Option<&str>,
+    ) -> Result<Vec<String>, StoreError> {
+        overlay::list_thread_bot_ids(&self.conn, thread_id, own_bot_id)
+    }
+
     /// Re-pin a thread's adapter command — see [`overlay::set_thread_runtime`].
     pub fn set_thread_runtime(
         &self,
