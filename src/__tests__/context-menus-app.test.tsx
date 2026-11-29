@@ -766,6 +766,52 @@ describe("context menus on host-owned rows", () => {
     expect(row(/Auth migration/)).toHaveAccessibleName(/unread/);
   });
 
+  it("keeps a grouped row's dot off a thread whose own card is already read, after a reload", async () => {
+    // Fresh load: t-docs' card (the group's primary) was read earlier, t-auth's
+    // is not, and the host holds no `pr:pr-7` marker. The bell row is still
+    // unread because of t-auth — but only t-auth should carry the dot.
+    const pr = (id: string, threadId: string, title: string, at: string) => ({
+      ...event(id, threadId, title, threadId === "t-auth" ? "grok" : undefined),
+      kind: "pr",
+      title: "PR #7",
+      payload: { prId: "pr-7", event: "checks_failed" },
+      createdAt: at,
+    });
+    events = [
+      pr("ev-pr-auth", "t-auth", "Auth migration", "2026-11-29T00:00:00Z"),
+      {
+        ...pr("ev-pr-docs", "t-docs", "Docs pass", "2026-11-29T00:05:00Z"),
+        readAt: "earlier",
+      },
+    ];
+    await renderApp();
+    expect(row(/Auth migration/)).toHaveAccessibleName(/unread/);
+    expect(row(/Docs pass/)).not.toHaveAccessibleName(/unread/);
+    const before = bellLabel();
+
+    // Docs has nothing to mark; Auth's Mark as read carries the group's
+    // synthesized id along with its own card.
+    await userEvent.pointer({ keys: "[MouseRight]", target: row(/Docs pass/) });
+    expect(
+      screen.getByRole("menuitem", { name: "Mark as read" }),
+    ).toHaveAttribute("aria-disabled", "true");
+    await userEvent.keyboard("{Escape}");
+    await userEvent.pointer({
+      keys: "[MouseRight]",
+      target: row(/Auth migration/),
+    });
+    await userEvent.click(
+      screen.getByRole("menuitem", { name: "Mark as read" }),
+    );
+    expect(markThreadRead).toHaveBeenCalledWith({
+      threadId: "t-auth",
+      notificationIds: ["ev-pr-auth", "pr:pr-7"],
+    });
+    // The bell row was still unread until now: marking Auth read clears it.
+    await waitFor(() => expect(bellLabel()).not.toBe(before));
+    expect(row(/Auth migration/)).not.toHaveAccessibleName(/unread/);
+  });
+
   it("re-titles a thread's notification from its new name after a rename", async () => {
     events = [
       {

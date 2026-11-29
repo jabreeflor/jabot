@@ -1129,7 +1129,8 @@ function AppShell({
     for (const [threadId, ids] of unreadByThread) {
       const botId = threadBots.get(threadId);
       if (!botId) continue;
-      byBot.set(botId, [...(byBot.get(botId) ?? []), ...ids]);
+      // A grouped row's synthesized id can ride with two of one bot's threads.
+      byBot.set(botId, [...new Set([...(byBot.get(botId) ?? []), ...ids])]);
     }
     return byBot;
   }, [unreadByThread, threadBots]);
@@ -2054,10 +2055,14 @@ export default App;
  * A grouped row (one pull request, cards on two threads) carries ids from
  * more than one thread; each id goes to the thread `ownerOf` says it is on,
  * so marking one thread read never names another thread's card (JAB-002).
- * Ids with no known owner (synthesized ones) stay with the row's thread, and
- * the host decides whether they really are its. Ids already read are left
- * out: a grouped row stays unread while *any* owner still has a card waiting,
- * but only that owner's row should keep its dot.
+ * Ids already read are left out: a grouped row stays unread while *any*
+ * owner still has a card waiting, but only that owner's row keeps its dot.
+ *
+ * Ids with no known owner (a grouped row's synthesized `pr:` id, a live ask)
+ * ride with the threads that still own an unread card in the same row, and
+ * the host decides whether they really are theirs. Only when the row has no
+ * unread owned card at all do they fall back to the row's own thread — so a
+ * read primary card never lends its thread a dot for a sibling's unread card.
  */
 function unreadIdsByThread(
   feed: readonly {
@@ -2071,14 +2076,24 @@ function unreadIdsByThread(
   isRead: (id: string) => boolean = () => false,
 ): Map<string, string[]> {
   const byThread = new Map<string, string[]>();
+  const add = (threadId: string, id: string) => {
+    const ids = byThread.get(threadId) ?? [];
+    if (!ids.includes(id)) ids.push(id);
+    byThread.set(threadId, ids);
+  };
   for (const item of feed) {
     if (item.read || item.sleeping || !item.threadId) continue;
-    for (const id of [item.id, ...item.readTargetIds]) {
-      if (isRead(id)) continue;
-      const threadId = ownerOf(id) ?? item.threadId;
-      const ids = byThread.get(threadId) ?? [];
-      if (!ids.includes(id)) ids.push(id);
-      byThread.set(threadId, ids);
+    const unread = [item.id, ...item.readTargetIds].filter((id) => !isRead(id));
+    const owners = new Set<string>();
+    for (const id of unread) {
+      const owner = ownerOf(id);
+      if (owner) owners.add(owner);
+    }
+    const homes = owners.size > 0 ? [...owners] : [item.threadId];
+    for (const id of unread) {
+      const owner = ownerOf(id);
+      if (owner) add(owner, id);
+      else for (const home of homes) add(home, id);
     }
   }
   return byThread;

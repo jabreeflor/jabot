@@ -1015,10 +1015,17 @@ fn live_thread_bot(conn: &Connection, thread_id: &str) -> Result<Option<String>,
         .flatten())
 }
 
-/// Whether a schedule fire id belongs to a schedule this bot runs — the one
-/// owner a fire has even before it lands on a thread.
-fn schedule_id_owned_by_bot(conn: &Connection, id: &str, bot_id: &str) -> Result<bool, StoreError> {
-    let Some((schedule_id, _)) = id
+/// Whether `schedule:<scheduleId>:<fireId>` names a fire that really exists
+/// on a schedule this bot runs — the one owner a fire has before it lands on
+/// a thread. Only consulted when [`notification_owner_thread`] found no thread
+/// owner at all; a fire that *does* resolve to a thread is judged by that
+/// thread's bot, never overridden by the schedule's.
+fn schedule_fire_owned_by_bot(
+    conn: &Connection,
+    id: &str,
+    bot_id: &str,
+) -> Result<bool, StoreError> {
+    let Some((schedule_id, fire_id)) = id
         .trim()
         .strip_prefix("schedule:")
         .and_then(|rest| rest.rsplit_once(':'))
@@ -1026,8 +1033,14 @@ fn schedule_id_owned_by_bot(conn: &Connection, id: &str, bot_id: &str) -> Result
         return Ok(false);
     };
     Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM schedules WHERE id = ?1 AND bot_id = ?2)",
-        params![schedule_id, bot_id],
+        "SELECT EXISTS(
+             SELECT 1 FROM schedule_fires
+               JOIN schedules ON schedules.id = schedule_fires.schedule_id
+              WHERE schedule_fires.id = ?1
+                AND schedule_fires.schedule_id = ?2
+                AND schedules.bot_id = ?3
+         )",
+        params![fire_id, schedule_id, bot_id],
         |row| row.get(0),
     )?)
 }
@@ -1055,19 +1068,24 @@ pub fn mark_thread_read(
           WHERE thread_id = ?1 AND read_at IS NULL AND dismissed_at IS NULL",
         params![thread_id, now_utc()],
     )?;
+    // Pre-proved asks first: a live ask may exist only in memory, so the
+    // SQLite owner check below would refuse it. Only an id that has actually
+    // been accepted goes into `seen`, so the renderer naming the same ask
+    // never makes it skip the pass that would have cleared it.
     let mut seen = std::collections::BTreeSet::new();
-    for id in requested {
-        let id = id.trim();
-        if id.is_empty() || !seen.insert(id) {
-            continue;
-        }
-        if notification_owner_thread(&tx, id)?.as_deref() == Some(thread_id) {
-            updated += mark_notification_read(&tx, id)?;
-        }
-    }
     for id in open_asks {
         let id = id.trim();
         if !id.is_empty() && seen.insert(id) {
+            updated += mark_notification_read(&tx, id)?;
+        }
+    }
+    for id in requested {
+        let id = id.trim();
+        if id.is_empty() || seen.contains(id) {
+            continue;
+        }
+        if notification_owner_thread(&tx, id)?.as_deref() == Some(thread_id) {
+            seen.insert(id);
             updated += mark_notification_read(&tx, id)?;
         }
     }
@@ -1101,23 +1119,28 @@ pub fn mark_bot_read(
             )",
         params![bot_id, now_utc()],
     )?;
+    // Pre-proved asks first, for the reason given in [`mark_thread_read`].
     let mut seen = std::collections::BTreeSet::new();
-    for id in requested {
-        let id = id.trim();
-        if id.is_empty() || !seen.insert(id) {
-            continue;
-        }
-        let owned = match notification_owner_thread(&tx, id)? {
-            Some(thread) => live_thread_bot(&tx, &thread)?.as_deref() == Some(bot_id),
-            None => false,
-        } || schedule_id_owned_by_bot(&tx, id, bot_id)?;
-        if owned {
-            updated += mark_notification_read(&tx, id)?;
-        }
-    }
     for id in open_asks {
         let id = id.trim();
         if !id.is_empty() && seen.insert(id) {
+            updated += mark_notification_read(&tx, id)?;
+        }
+    }
+    for id in requested {
+        let id = id.trim();
+        if id.is_empty() || seen.contains(id) {
+            continue;
+        }
+        // A thread owner, when there is one, decides — even for a schedule
+        // fire. The schedule is only asked about a fire that exists and has
+        // landed on no thread yet.
+        let owned = match notification_owner_thread(&tx, id)? {
+            Some(thread) => live_thread_bot(&tx, &thread)?.as_deref() == Some(bot_id),
+            None => schedule_fire_owned_by_bot(&tx, id, bot_id)?,
+        };
+        if owned {
+            seen.insert(id);
             updated += mark_notification_read(&tx, id)?;
         }
     }

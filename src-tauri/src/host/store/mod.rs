@@ -2512,6 +2512,111 @@ mod tests {
         );
     }
 
+    /// A live ask may exist only in memory, so SQLite cannot prove its owner;
+    /// the session hands it over pre-proved in `open_asks`. When the renderer
+    /// *also* names it, the failed owner check must not make the pre-proved
+    /// pass skip it — for a thread and for a bot.
+    #[test]
+    fn a_live_only_ask_named_twice_is_still_marked_read() {
+        let (store, _dir) = open_store();
+        store.insert_thread(&sample_thread("t-a")).unwrap();
+        assert_eq!(store.notification_owner_thread("req-live").unwrap(), None);
+
+        let updated = store
+            .mark_thread_read("t-a", &["req-live"], &["req-live"])
+            .unwrap();
+        assert_eq!(updated, 1);
+        assert_eq!(
+            store.list_notification_reads().unwrap(),
+            vec!["req-live".to_string()]
+        );
+
+        let updated = store
+            .mark_bot_read("bot-recruiter", &["req-live-2"], &["req-live-2"])
+            .unwrap();
+        assert_eq!(updated, 1);
+        assert!(store
+            .list_notification_reads()
+            .unwrap()
+            .contains(&"req-live-2".to_string()));
+    }
+
+    fn schedule_for(store: &Store, bot_id: &str) -> String {
+        store
+            .insert_schedule(&NewSchedule {
+                bot_id: bot_id.into(),
+                title: "Morning triage".into(),
+                cron: "0 9 * * *".into(),
+                prompt: "Triage.".into(),
+                enabled: true,
+                catch_up: "skip".into(),
+                next_run_at: None,
+            })
+            .unwrap()
+            .id
+    }
+
+    fn fire_of(store: &Store, schedule_id: &str) -> String {
+        store
+            .claim_fire(
+                &NewScheduleFire {
+                    schedule_id: schedule_id.into(),
+                    due_at: "2026-11-29T09:00:00Z".into(),
+                    state: "dispatched".into(),
+                    caught_up: false,
+                    skipped_count: 0,
+                    detail: None,
+                },
+                None,
+            )
+            .unwrap()
+            .unwrap()
+            .id
+    }
+
+    /// `bot/markRead` may fall back to the schedule's bot only for a fire
+    /// that really exists on that schedule. An invented fire id on the bot's
+    /// own schedule persists no read marker.
+    #[test]
+    fn bot_read_refuses_a_schedule_fire_that_does_not_exist() {
+        let (store, _dir) = open_store();
+        let schedule = schedule_for(&store, "bot-recruiter");
+        let real = format!("schedule:{schedule}:{}", fire_of(&store, &schedule));
+        let invented = format!("schedule:{schedule}:no-such-fire");
+
+        let updated = store
+            .mark_bot_read("bot-recruiter", &[&invented, &real], &[])
+            .unwrap();
+        assert_eq!(updated, 1, "only the fire that exists");
+        assert_eq!(store.list_notification_reads().unwrap(), vec![real]);
+    }
+
+    /// A fire that has landed on a thread is that thread's: when the thread
+    /// belongs to another bot, the schedule's bot cannot clear it.
+    #[test]
+    fn bot_read_never_overrides_a_fire_s_thread_owner() {
+        let (store, _dir) = open_store();
+        let other = writer_bot(&store, "Scout");
+        store
+            .insert_thread(&NewThread {
+                bot_id: Some(other.clone()),
+                ..sample_thread("t-other")
+            })
+            .unwrap();
+        let schedule = schedule_for(&store, "bot-recruiter");
+        let fire = fire_of(&store, &schedule);
+        store.set_fire_target(&fire, Some("t-other"), None).unwrap();
+        let id = format!("schedule:{schedule}:{fire}");
+
+        let updated = store.mark_bot_read("bot-recruiter", &[&id], &[]).unwrap();
+        assert_eq!(updated, 0, "the fire's thread is Scout's");
+        assert!(store.list_notification_reads().unwrap().is_empty());
+
+        // Its real owner can.
+        assert_eq!(store.mark_bot_read(&other, &[&id], &[]).unwrap(), 1);
+        assert_eq!(store.list_notification_reads().unwrap(), vec![id]);
+    }
+
     /// JAB-002: `inbox/list` pages history at 100 rows, but an unread card
     /// older than the page is still a debt and is always returned.
     #[test]
