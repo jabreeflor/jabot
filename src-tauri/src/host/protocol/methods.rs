@@ -32,6 +32,12 @@ pub const THREAD_OPEN: &str = "thread/open";
 pub const THREAD_REOPEN: &str = "thread/reopen";
 pub const THREAD_ARCHIVE: &str = "thread/archive";
 pub const THREAD_DELETE: &str = "thread/delete";
+/// Give a thread a new title from the sidebar's context menu (JAB-003).
+pub const THREAD_RENAME: &str = "thread/rename";
+/// Clear one thread's unread cards, and the bell rows tied to it (JAB-002).
+pub const THREAD_MARK_READ: &str = "thread/markRead";
+/// Clear every unread card on every thread a bot owns (JAB-007).
+pub const BOT_MARK_READ: &str = "bot/markRead";
 pub const THREAD_STATE: &str = "thread/state";
 /// Persist a thread's model and, when the live session can take it, apply it.
 pub const THREAD_SET_MODEL: &str = "thread/set_model";
@@ -88,6 +94,10 @@ pub const CREW_LIST: &str = "crew/list";
 pub const CREW_CREATE: &str = "crew/create";
 pub const CREW_UPDATE: &str = "crew/update";
 pub const CREW_REMOVE: &str = "crew/remove";
+/// Pin a bot under Chief, or unpin it (JAB-006).
+pub const CREW_PIN: &str = "crew/pin";
+/// Put a different bot in a pinned bot's slot (JAB-008).
+pub const CREW_REPLACE_PIN: &str = "crew/replacePin";
 pub const CREW_THREAD: &str = "crew/thread";
 pub const CREW_DRAFTS: &str = "crew/drafts";
 pub const CREW_DRAFT_GET: &str = "crew/drafts/get";
@@ -128,6 +138,9 @@ pub const CLIENT_METHODS: &[&str] = &[
     THREAD_REOPEN,
     THREAD_ARCHIVE,
     THREAD_DELETE,
+    THREAD_RENAME,
+    THREAD_MARK_READ,
+    BOT_MARK_READ,
     THREAD_STATE,
     THREAD_SET_MODEL,
     INBOX_LIST,
@@ -153,6 +166,8 @@ pub const CLIENT_METHODS: &[&str] = &[
     CREW_CREATE,
     CREW_UPDATE,
     CREW_REMOVE,
+    CREW_PIN,
+    CREW_REPLACE_PIN,
     CREW_THREAD,
     CREW_DRAFTS,
     CREW_DRAFT_GET,
@@ -609,6 +624,25 @@ pub struct ThreadFoldParams {
 #[serde(rename_all = "camelCase")]
 pub struct ThreadRefParams {
     pub thread_id: String,
+}
+
+/// `thread/rename` (JAB-003). The host trims the title and refuses an empty
+/// or oversized one; the answer is the thread's state with the new title.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadRenameParams {
+    pub thread_id: String,
+    pub title: String,
+}
+
+/// `thread/markRead` (JAB-002). Answers [`InboxMarkReadResult`], so the bell
+/// can redraw its count from the same reply.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadMarkReadParams {
+    pub thread_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notification_ids: Option<Vec<String>>,
 }
 
 /// Fork a Code conversation at a message (#266).
@@ -1191,6 +1225,11 @@ pub struct InboxListResult {
     /// rows, pending asks) persisted as read (JAB-012).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub read_ids: Vec<String>,
+    /// Owning bot for every live bot thread, keyed by thread id (JAB-007).
+    /// Complete rather than limited to the threads `events` mentions, so an
+    /// ask on a folderless standing thread still resolves to its bot.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub thread_bots: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -2281,6 +2320,11 @@ pub struct BotView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_dir: Option<String>,
     pub sort_order: i64,
+    /// The bot's slot under Chief, `0` first; absent when it is not pinned
+    /// (JAB-006). `crew/list` already answers in slot order, so a client that
+    /// ignores this still draws pinned bots first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_order: Option<i64>,
     /// Cards waiting on this bot's standing thread — the red dot on its blob
     /// (#22, #24). The same projection `inbox/list` badges the sidebar with,
     /// grouped by bot, so the two readings cannot disagree. `crew/create` and
@@ -2288,6 +2332,12 @@ pub struct BotView {
     /// waiting, and querying for that would be asking a question with a known
     /// answer.
     pub unread: i64,
+    /// Distinct threads with something unread — cards or open asks — that
+    /// this bot owns: the `(N)` in "Mark all bot threads as read (N)"
+    /// (JAB-007). `unread` counts cards, so two cards on one thread would
+    /// read as two threads. Only `crew/list` fills it; other answers say 0.
+    #[serde(default)]
+    pub unread_threads: i64,
     /// The last thing said in this bot's standing thread, as one line — the
     /// second line of its sidebar chat row. `None` for a bot nobody has
     /// talked to yet, which is not the same as an empty string: the row draws
@@ -2396,6 +2446,40 @@ pub struct CrewUpdateParams {
 #[serde(rename_all = "camelCase")]
 pub struct CrewRefParams {
     pub bot_id: String,
+}
+
+/// `crew/pin`: pin a bot into the next slot, or unpin it (JAB-006).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CrewPinParams {
+    pub bot_id: String,
+    pub pinned: bool,
+}
+
+/// `crew/replacePin`: `withBotId` takes the slot `botId` holds (JAB-008).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CrewReplacePinParams {
+    pub bot_id: String,
+    pub with_bot_id: String,
+}
+
+/// What both pin methods answer: every pinned bot id in slot order. The whole
+/// list rather than the one row, because one unpin renumbers every slot below.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CrewPinResult {
+    pub pinned: Vec<String>,
+}
+
+/// `bot/markRead` (JAB-007). `notificationIds` are the synthesized bell rows
+/// for this bot's threads that `inbox_events` does not hold.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BotMarkReadParams {
+    pub bot_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notification_ids: Option<Vec<String>>,
 }
 
 /// A reviewable bot proposal (#237). `botId` is present only after Save.
@@ -2546,6 +2630,26 @@ impl CrewRefParams {
     }
 }
 
+impl CrewPinParams {
+    pub fn validate(&self) -> Result<(), super::error::RpcError> {
+        require_non_empty(&self.bot_id, "botId")
+    }
+}
+
+impl CrewReplacePinParams {
+    pub fn validate(&self) -> Result<(), super::error::RpcError> {
+        require_non_empty(&self.bot_id, "botId")?;
+        require_non_empty(&self.with_bot_id, "withBotId")
+    }
+}
+
+impl BotMarkReadParams {
+    pub fn validate(&self) -> Result<(), super::error::RpcError> {
+        require_non_empty(&self.bot_id, "botId")?;
+        require_no_blank_ids(self.notification_ids.as_deref())
+    }
+}
+
 impl CrewDraftGetParams {
     pub fn validate(&self) -> Result<(), super::error::RpcError> {
         match (&self.draft_id, &self.request_key) {
@@ -2618,6 +2722,31 @@ impl ThreadRefParams {
     pub fn validate(&self) -> Result<(), super::error::RpcError> {
         require_non_empty(&self.thread_id, "threadId")
     }
+}
+
+impl ThreadRenameParams {
+    pub fn validate(&self) -> Result<(), super::error::RpcError> {
+        require_non_empty(&self.thread_id, "threadId")?;
+        require_non_empty(&self.title, "title")
+    }
+}
+
+impl ThreadMarkReadParams {
+    pub fn validate(&self) -> Result<(), super::error::RpcError> {
+        require_non_empty(&self.thread_id, "threadId")?;
+        require_no_blank_ids(self.notification_ids.as_deref())
+    }
+}
+
+/// A rejected batch writes nothing, so a blank id is refused up front rather
+/// than discovered halfway through the transaction.
+fn require_no_blank_ids(ids: Option<&[String]>) -> Result<(), super::error::RpcError> {
+    if ids.is_some_and(|ids| ids.iter().any(|id| id.trim().is_empty())) {
+        return Err(super::error::RpcError::InvalidParams(
+            "notificationIds must not contain empty values".into(),
+        ));
+    }
+    Ok(())
 }
 
 impl ThreadSetModelParams {

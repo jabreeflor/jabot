@@ -37,8 +37,9 @@ use super::permission::Withdrawal as PermissionWithdrawal;
 use super::protocol::error::RpcError;
 use super::protocol::methods::{
     FoldPolicy, InboxEventView, InboxListParams, InboxListResult, ProcessView, ReceiptView,
-    ResurfaceReason, RunView, SleepingThreadView, ThreadFoldParams, ThreadOpenParams,
-    ThreadRefParams, ThreadSetModelParams, ThreadSetModelResult, ThreadStateResult,
+    ResurfaceReason, RunView, SleepingThreadView, ThreadFoldParams, ThreadMarkReadParams,
+    ThreadOpenParams, ThreadRefParams, ThreadRenameParams, ThreadSetModelParams,
+    ThreadSetModelResult, ThreadStateResult,
 };
 use super::schedule::RUN_KIND_SCHEDULE;
 use super::store::{self, InboxEventRow, NewThread, RunRow, SessionReceiptRow, Store, ThreadRow};
@@ -300,6 +301,59 @@ impl HostSession {
         self.thread_state(params)
     }
 
+    /// Give a thread a new title (JAB-003). Visibility, process and worktree
+    /// are untouched — this is a label, and the answer is the thread's state
+    /// with it, so the sidebar and the header can both redraw from it.
+    pub fn thread_rename(
+        &mut self,
+        params: ThreadRenameParams,
+    ) -> Result<ThreadStateResult, RpcError> {
+        self.store_or_err()?
+            .rename_thread(&params.thread_id, &params.title)
+            .map_err(|err| match err {
+                store::StoreError::Invalid(detail) => RpcError::InvalidParams(detail),
+                other => store_error(other),
+            })?;
+        self.thread_state(ThreadRefParams {
+            thread_id: params.thread_id,
+        })
+    }
+
+    /// Mark one thread read without opening it (JAB-002): its unread
+    /// `inbox_events`, its open asks, and whichever synthesized bell rows the
+    /// renderer names *that the store can prove belong to this thread*, in
+    /// one transaction. Unlike `thread/reopen` it moves nothing — a resurfaced
+    /// row stays where it is, it just stops asking.
+    pub fn thread_mark_read(
+        &mut self,
+        params: ThreadMarkReadParams,
+    ) -> Result<super::protocol::methods::InboxMarkReadResult, RpcError> {
+        let live = self
+            .lifecycle_thread(&params.thread_id)?
+            .filter(|row| row.deleted_at.is_none())
+            .ok_or_else(|| RpcError::ThreadNotFound(params.thread_id.clone()))?;
+        let extra: Vec<&str> = params
+            .notification_ids
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|id| id.trim())
+            .collect();
+        let asks: Vec<String> = self
+            .open_asks()?
+            .into_iter()
+            .filter(|(_, thread)| *thread == live.id)
+            .map(|(request, _)| request)
+            .collect();
+        let asks: Vec<&str> = asks.iter().map(String::as_str).collect();
+        let store = self.store_or_err()?;
+        let updated = store
+            .mark_thread_read(&live.id, &extra, &asks)
+            .map_err(store_error)?;
+        let unread = store.count_unread_inbox(None).map_err(store_error)?;
+        Ok(super::protocol::methods::InboxMarkReadResult { updated, unread })
+    }
+
     /// The overlay, the process axis, the ledger, and the session receipt —
     /// everything #22 needs to draw a row without a second round trip.
     pub fn thread_state(&mut self, params: ThreadRefParams) -> Result<ThreadStateResult, RpcError> {
@@ -495,6 +549,21 @@ impl HostSession {
         let rows = store
             .list_inbox_events(limit, include_dismissed)
             .map_err(store_error)?;
+        // The page is history; unread cards are debts, and every one of them
+        // is returned however far back it sits. Otherwise a thread whose only
+        // unread card fell off the page loses its dot, its Mark as read, and
+        // its place in the bell's count (JAB-002). Everything past the page is
+        // older than everything on it, so appending keeps newest-first.
+        let mut rows = rows;
+        let paged: std::collections::HashSet<String> =
+            rows.iter().map(|row| row.id.clone()).collect();
+        rows.extend(
+            store
+                .list_unread_inbox_events()
+                .map_err(store_error)?
+                .into_iter()
+                .filter(|row| !paged.contains(&row.id)),
+        );
         let mut events = Vec::with_capacity(rows.len());
         for row in rows {
             let thread = store.get_thread(&row.thread_id).map_err(store_error)?;
@@ -522,11 +591,17 @@ impl HostSession {
         let store = self.store_or_err()?;
         let unread = store.count_unread_inbox(None).map_err(store_error)?;
         let read_ids = store.list_notification_reads().map_err(store_error)?;
+        let thread_bots = store
+            .thread_bot_owners()
+            .map_err(store_error)?
+            .into_iter()
+            .collect();
         Ok(InboxListResult {
             events,
             sleeping,
             unread,
             read_ids,
+            thread_bots,
         })
     }
 
@@ -2062,5 +2137,230 @@ mod tests {
         assert_eq!(listed.unread, 1);
         assert_eq!(listed.events.len(), 1);
         assert!(listed.events.iter().all(|e| e.read_at.is_none()));
+    }
+
+    /// JAB-003: a rename is a label change, persisted, trimmed, and refused
+    /// when it would leave the row with nothing to show.
+    #[test]
+    fn thread_rename_persists_a_trimmed_title_and_refuses_an_empty_one() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let mut session = HostSession::load(dir.path());
+            session.handle_request(JsonRpcRequest::new(RequestId::Number(1), HOST_HELLO, None));
+            open(&mut session, "t-rename");
+            let renamed = session
+                .thread_rename(ThreadRenameParams {
+                    thread_id: "t-rename".into(),
+                    title: "  Ship the context menus  ".into(),
+                })
+                .unwrap();
+            assert_eq!(renamed.title, "Ship the context menus");
+            // The state the menu did not ask to change is exactly as it was.
+            assert_eq!(renamed.state, "active");
+
+            let blank = session
+                .thread_rename(ThreadRenameParams {
+                    thread_id: "t-rename".into(),
+                    title: "   ".into(),
+                })
+                .unwrap_err();
+            assert!(matches!(blank, RpcError::InvalidParams(_)), "{blank:?}");
+            let long = session
+                .thread_rename(ThreadRenameParams {
+                    thread_id: "t-rename".into(),
+                    title: "x".repeat(store::THREAD_TITLE_MAX + 1),
+                })
+                .unwrap_err();
+            assert!(matches!(long, RpcError::InvalidParams(_)), "{long:?}");
+            let missing = session
+                .thread_rename(ThreadRenameParams {
+                    thread_id: "t-nope".into(),
+                    title: "Anything".into(),
+                })
+                .unwrap_err();
+            assert!(
+                matches!(missing, RpcError::ThreadNotFound(_)),
+                "{missing:?}"
+            );
+        }
+        // A fresh host on the same data directory is a full app reload.
+        let mut reloaded = HostSession::load(dir.path());
+        reloaded.handle_request(JsonRpcRequest::new(RequestId::Number(1), HOST_HELLO, None));
+        let state = reloaded
+            .thread_state(ThreadRefParams {
+                thread_id: "t-rename".into(),
+            })
+            .unwrap();
+        assert_eq!(state.title, "Ship the context menus");
+    }
+
+    /// A tombstoned thread is gone to every reader, so it is gone to rename
+    /// and mark-read too — not a title nobody can see.
+    #[test]
+    fn a_deleted_thread_cannot_be_renamed_or_marked_read() {
+        let (mut session, _dir) = session();
+        open(&mut session, "t-gone");
+        session
+            .thread_delete(ThreadRefParams {
+                thread_id: "t-gone".into(),
+            })
+            .unwrap();
+        let rename = session
+            .thread_rename(ThreadRenameParams {
+                thread_id: "t-gone".into(),
+                title: "Back from the dead".into(),
+            })
+            .unwrap_err();
+        assert!(matches!(rename, RpcError::ThreadNotFound(_)), "{rename:?}");
+        let read = session
+            .thread_mark_read(ThreadMarkReadParams {
+                thread_id: "t-gone".into(),
+                notification_ids: None,
+            })
+            .unwrap_err();
+        assert!(matches!(read, RpcError::ThreadNotFound(_)), "{read:?}");
+    }
+
+    fn ask_on(session: &HostSession, id: &str, thread: &str) {
+        session
+            .store_or_err()
+            .unwrap()
+            .insert_permission_request(&store::NewPermissionRequest {
+                id: id.into(),
+                thread_id: thread.into(),
+                run_id: None,
+                kind: Some("execute".into()),
+                title: "Run a command".into(),
+                subject_json: "{}".into(),
+                options_json: "[]".into(),
+                ask: "permission".into(),
+                method: None,
+            })
+            .unwrap();
+    }
+
+    /// JAB-002: one thread's cards and its open asks clear together, and
+    /// nobody else's do — not even when the renderer names another thread's
+    /// card or ask, as a grouped bell row can.
+    #[test]
+    fn thread_mark_read_clears_only_that_thread_and_its_named_bell_rows() {
+        let (mut session, _dir) = session();
+        open(&mut session, "t-mine");
+        open(&mut session, "t-sibling");
+        let store = session.store_or_err().unwrap();
+        for thread in ["t-mine", "t-mine", "t-sibling"] {
+            store
+                .insert_inbox_event(thread, None, "done", "Finished", "All green", None)
+                .unwrap();
+        }
+        let sibling_card = store
+            .insert_inbox_event("t-sibling", None, "pr", "PR #9", "Red", None)
+            .unwrap();
+        // The renderer never names this one: the host finds it itself.
+        ask_on(&session, "req-perm-mine", "t-mine");
+        ask_on(&session, "req-perm-sibling", "t-sibling");
+
+        let result = session
+            .thread_mark_read(ThreadMarkReadParams {
+                thread_id: "t-mine".into(),
+                notification_ids: Some(vec![sibling_card.id.clone(), "req-perm-sibling".into()]),
+            })
+            .unwrap();
+        // Two cards plus the thread's own open ask.
+        assert_eq!(result.updated, 3);
+
+        let listed = session.inbox_list(InboxListParams::default()).unwrap();
+        for event in &listed.events {
+            assert_eq!(
+                event.read_at.is_some(),
+                event.thread_id == "t-mine",
+                "{}",
+                event.thread_id
+            );
+        }
+        assert!(listed.read_ids.contains(&"req-perm-mine".to_string()));
+        assert!(!listed.read_ids.contains(&"req-perm-sibling".to_string()));
+
+        // Doing it again writes nothing: there is nothing left to clear.
+        let again = session
+            .thread_mark_read(ThreadMarkReadParams {
+                thread_id: "t-mine".into(),
+                notification_ids: None,
+            })
+            .unwrap();
+        assert_eq!(again.updated, 0);
+    }
+
+    /// JAB-002: an unread card older than the 100-row page still comes back
+    /// from `inbox/list`, so its thread keeps its dot; and every live bot
+    /// thread's owner is listed, not only those the page mentions.
+    #[test]
+    fn inbox_list_returns_every_unread_card_and_every_thread_owner() {
+        let (mut session, _dir) = session();
+        open(&mut session, "t-old");
+        open(&mut session, "t-busy");
+        let store = session.store_or_err().unwrap();
+        let old = store
+            .insert_inbox_event("t-old", None, "done", "Old finished", "", None)
+            .unwrap();
+        for n in 0..120 {
+            let event = store
+                .insert_inbox_event("t-busy", None, "done", &format!("Busy {n}"), "", None)
+                .unwrap();
+            store.mark_inbox_event_read(&event.id).unwrap();
+        }
+        store
+            .insert_thread(&NewThread {
+                id: "t-standing".into(),
+                folder_id: None,
+                bot_id: Some("bot-recruiter".into()),
+                harness_id: "claude".into(),
+                cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+                runtime_json: r#"{"command":"claude-agent-acp","args":[],"env":{}}"#.into(),
+                title: "Recruiter".into(),
+                fold_policy: "default".into(),
+                worktree_path: None,
+                repo: Default::default(),
+            })
+            .unwrap();
+
+        let listed = session.inbox_list(InboxListParams::default()).unwrap();
+        assert_eq!(listed.events.len(), 101);
+        assert_eq!(
+            listed.events.last().map(|e| e.id.as_str()),
+            Some(old.id.as_str())
+        );
+        assert_eq!(
+            listed.thread_bots.get("t-standing").map(String::as_str),
+            Some("bot-recruiter")
+        );
+    }
+
+    /// JAB-004: an archived thread leaves the sidebar but not the store — a
+    /// later Archived filter can still read it back, title and all.
+    #[test]
+    fn an_archived_thread_is_kept_and_still_readable() {
+        let (mut session, _dir) = session();
+        open(&mut session, "t-archive");
+        session
+            .thread_archive(ThreadRefParams {
+                thread_id: "t-archive".into(),
+            })
+            .unwrap();
+        let state = session
+            .thread_state(ThreadRefParams {
+                thread_id: "t-archive".into(),
+            })
+            .unwrap();
+        assert_eq!(state.state, "archived");
+        assert_eq!(state.title, "Auth migration");
+        assert!(state.archived_at.is_some());
+        assert!(state.deleted_at.is_none());
+        let archived = session
+            .store_or_err()
+            .unwrap()
+            .list_threads_by_state("archived")
+            .unwrap();
+        assert!(archived.iter().any(|row| row.id == "t-archive"));
     }
 }

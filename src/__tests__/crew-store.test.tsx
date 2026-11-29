@@ -219,6 +219,8 @@ describe("botRow / templateRow", () => {
       templateId: "expense",
       image: null,
       unread: false,
+      unreadCount: 0,
+      pinnedOrder: null,
       preview: undefined,
     });
     // Absent template = a bot nobody copied, not an unset field the editor
@@ -231,6 +233,15 @@ describe("botRow / templateRow", () => {
       "data:image/png;base64,AAAA",
     );
     expect(templateRow(TEMPLATES[0])).toEqual(TEMPLATES[0]);
+  });
+
+  it("counts unread threads for the menu, not cards (JAB-007)", () => {
+    // Three cards on two threads: the menu says (2).
+    expect(botRow(bot({ unread: 3, unreadThreads: 2 })).unreadCount).toBe(2);
+    // An older host without the count: "something is waiting", never the
+    // card count posing as a thread count.
+    expect(botRow(bot({ unread: 3 })).unreadCount).toBe(1);
+    expect(botRow(bot({ unread: 0 })).unreadCount).toBe(0);
   });
 
   /**

@@ -10,7 +10,7 @@
 //! one arrives. An empty array *is* an answer — a fresh install with nothing
 //! registered — and the sidebar says so.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import type {
   FolderListResult,
@@ -90,6 +90,13 @@ export interface RegisteredFolders {
    * draft and say what happened rather than close on a failure.
    */
   update: (params: FolderUpdateParams) => Promise<FolderView>;
+  /** `thread/rename` (JAB-003). Resolves with the title the host stored, or
+      throws its refusal so the rename card can stay open and say why. */
+  rename: (threadId: string, title: string) => Promise<string>;
+  /** Take a thread off the sidebar now, ahead of the re-list — a deleted,
+      archived or folded row must not reappear for the length of a round
+      trip (JAB-005). Siblings are untouched. */
+  dropThread: (threadId: string) => void;
 }
 
 export function useFolders(client: HostClient | null): RegisteredFolders {
@@ -98,6 +105,12 @@ export function useFolders(client: HostClient | null): RegisteredFolders {
   // Bumped to re-run the load: the sidebar has to redraw after a registration
   // or a new thread, and both happen outside this hook.
   const [generation, setGeneration] = useState(0);
+  // Rows taken off the sidebar ahead of the host's re-list (`dropThread`).
+  // A list that was already in flight when the row went can still carry it;
+  // each id is filtered until a list arrives without it, then forgotten — so
+  // a thread that legitimately comes back later (an archived one reopened
+  // from the Inbox) is not hidden forever.
+  const dropped = useRef(new Set<string>());
 
   useEffect(() => {
     if (!client) return;
@@ -108,7 +121,7 @@ export function useFolders(client: HostClient | null): RegisteredFolders {
     (async () => client.listFolders())()
       .then((result) => {
         if (cancelled) return;
-        setFolders(folderRows(result));
+        setFolders(withoutDropped(folderRows(result), dropped.current));
         setError(null);
       })
       .catch((err: unknown) => {
@@ -146,7 +159,80 @@ export function useFolders(client: HostClient | null): RegisteredFolders {
     [client, reload],
   );
 
-  return { folders, error, reload, register, update };
+  const rename = useCallback(
+    async (threadId: string, title: string) => {
+      if (!client) throw new Error("No host connection.");
+      const state = await client.renameThread({ threadId, title });
+      // The row takes the host's spelling (trimmed) on the click, not on the
+      // next re-list.
+      setFolders((rows) => patchThread(rows, threadId, { title: state.title }));
+      reload();
+      return state.title;
+    },
+    [client, reload],
+  );
+
+  const dropThread = useCallback((threadId: string) => {
+    dropped.current.add(threadId);
+    setFolders((rows) => removeThread(rows, threadId));
+  }, []);
+
+  return { folders, error, reload, register, update, rename, dropThread };
+}
+
+/**
+ * A fresh list with the dropped rows still held off it. An id the host has
+ * stopped listing is released from `dropped` — the host has caught up.
+ */
+export function withoutDropped(
+  rows: FolderWithThreads[],
+  dropped: Set<string>,
+): FolderWithThreads[] {
+  if (dropped.size === 0) return rows;
+  const listed = new Set(rows.flatMap((f) => f.threads.map((t) => t.id)));
+  for (const id of [...dropped]) {
+    if (!listed.has(id)) dropped.delete(id);
+  }
+  if (dropped.size === 0) return rows;
+  return rows.map((folder) => ({
+    ...folder,
+    threads: folder.threads.filter((thread) => !dropped.has(thread.id)),
+  }));
+}
+
+/** The same folder list with one thread's fields replaced. */
+export function patchThread(
+  rows: FolderWithThreads[] | null,
+  threadId: string,
+  patch: Partial<ThreadSummary>,
+): FolderWithThreads[] | null {
+  if (!rows) return rows;
+  return rows.map((folder) =>
+    folder.threads.some((thread) => thread.id === threadId)
+      ? {
+          ...folder,
+          threads: folder.threads.map((thread) =>
+            thread.id === threadId ? { ...thread, ...patch } : thread,
+          ),
+        }
+      : folder,
+  );
+}
+
+/** The same folder list without one thread, siblings untouched. */
+export function removeThread(
+  rows: FolderWithThreads[] | null,
+  threadId: string,
+): FolderWithThreads[] | null {
+  if (!rows) return rows;
+  return rows.map((folder) =>
+    folder.threads.some((thread) => thread.id === threadId)
+      ? {
+          ...folder,
+          threads: folder.threads.filter((thread) => thread.id !== threadId),
+        }
+      : folder,
+  );
 }
 
 /** `folder/list` returns only the two states the sidebar draws. Anything else

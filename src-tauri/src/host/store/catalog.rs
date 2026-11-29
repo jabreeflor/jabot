@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use uuid::Uuid;
 
 use super::error::StoreError;
@@ -18,7 +18,7 @@ const FOLDER_COLUMNS: &str = "id, name, path, sort_order, created_at, updated_at
 /// Column order for [`map_bot`], for the same reason `FOLDER_COLUMNS` exists:
 /// three reads of one table that have to stay in step.
 const BOT_COLUMNS: &str = "id, name, color, instructions, tools_json, harness_id, is_chief, \
-     template_id, host_id, sort_order, created_at, updated_at, image";
+     template_id, host_id, sort_order, created_at, updated_at, image, pinned_order";
 
 pub fn insert_folder(conn: &Connection, new: &NewFolder) -> Result<FolderRow, StoreError> {
     if new.name.trim().is_empty() || new.path.trim().is_empty() {
@@ -255,7 +255,8 @@ pub fn upsert_custom_harness(
 
 pub fn list_bots(conn: &Connection) -> Result<Vec<BotRow>, StoreError> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT {BOT_COLUMNS} FROM bots ORDER BY is_chief DESC, sort_order, name"
+        "SELECT {BOT_COLUMNS} FROM bots
+         ORDER BY is_chief DESC, pinned_order IS NULL, pinned_order, sort_order, name"
     ))?;
     let rows = stmt
         .query_map([], map_bot)?
@@ -389,6 +390,141 @@ pub fn delete_bot(conn: &Connection, id: &str) -> Result<usize, StoreError> {
         [id],
         |row| row.get(0),
     )?;
-    conn.execute("DELETE FROM bots WHERE id = ?1", [id])?;
+    let tx = conn.unchecked_transaction()?;
+    tx.execute("DELETE FROM bots WHERE id = ?1", [id])?;
+    // A removed bot's slot closes up rather than leaving a gap the next pin
+    // would have to step around.
+    compact_pins(&tx)?;
+    tx.commit()?;
     Ok(detached as usize)
+}
+
+/// Pinned bots in slot order, `0` first (JAB-006).
+pub fn pinned_bot_ids(conn: &Connection) -> Result<Vec<String>, StoreError> {
+    let mut stmt = conn
+        .prepare("SELECT id FROM bots WHERE pinned_order IS NOT NULL ORDER BY pinned_order, id")?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Renumber the pinned slots to `0..n` in their current order.
+///
+/// Walked in ascending order so every write lands on a value nothing else
+/// holds yet: the `i`th row's old slot is at least `i`, and every later row's
+/// is greater still, so `bots_pinned_order` never sees a duplicate mid-pass.
+fn compact_pins(conn: &Connection) -> Result<(), StoreError> {
+    for (slot, id) in pinned_bot_ids(conn)?.into_iter().enumerate() {
+        conn.execute(
+            "UPDATE bots SET pinned_order = ?2 WHERE id = ?1 AND pinned_order <> ?2",
+            params![id, slot as i64],
+        )?;
+    }
+    Ok(())
+}
+
+/// The bot a pin gesture is aimed at, refused when it is missing or Chief.
+///
+/// Chief is first in the list by construction; a pin would give the sidebar a
+/// second idea of what "top" means.
+fn pinnable_bot(conn: &Connection, id: &str) -> Result<BotRow, StoreError> {
+    let bot = get_bot(conn, id)?.ok_or_else(|| StoreError::NotFound(id.into()))?;
+    if bot.is_chief {
+        return Err(StoreError::invalid(
+            "Chief is always first and cannot be pinned",
+        ));
+    }
+    Ok(bot)
+}
+
+/// Open the write transaction a pin change runs in.
+///
+/// `IMMEDIATE`, and opened *before* either bot is read: a deferred transaction
+/// takes the write lock only at its first write, so a second connection could
+/// pin the same previously unpinned bot between our read and our write, and
+/// we would then move it again and leave a gap. With the lock held from the
+/// start, every precondition read sees the state the write will land on, and a
+/// competing writer waits on `busy_timeout` and then reads ours.
+fn pin_transaction(conn: &Connection) -> Result<Transaction<'_>, StoreError> {
+    Ok(Transaction::new_unchecked(
+        conn,
+        TransactionBehavior::Immediate,
+    )?)
+}
+
+/// Pin a bot into the next slot, or unpin it and close the gap (JAB-006).
+///
+/// Idempotent both ways: pinning a pinned bot keeps the slot it already has,
+/// so a double click cannot shuffle the list. Returns the pinned ids in slot
+/// order — the whole answer, because one change can renumber every slot below
+/// it — read inside the same transaction as the write.
+pub fn set_bot_pinned(
+    conn: &Connection,
+    id: &str,
+    pinned: bool,
+) -> Result<Vec<String>, StoreError> {
+    let tx = pin_transaction(conn)?;
+    let bot = pinnable_bot(&tx, id)?;
+    match (pinned, bot.pinned_order) {
+        (true, None) => {
+            let next: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(pinned_order) + 1, 0) FROM bots",
+                [],
+                |row| row.get(0),
+            )?;
+            tx.execute(
+                "UPDATE bots SET pinned_order = ?2 WHERE id = ?1",
+                params![id, next],
+            )?;
+        }
+        (false, Some(_)) => {
+            tx.execute("UPDATE bots SET pinned_order = NULL WHERE id = ?1", [id])?;
+            compact_pins(&tx)?;
+        }
+        _ => {}
+    }
+    let order = pinned_bot_ids(&tx)?;
+    tx.commit()?;
+    Ok(order)
+}
+
+/// Put `with_id` in the slot `id` holds (JAB-008).
+///
+/// "Replace" is about the slot, never about the bots: neither row's
+/// configuration, threads or transcript is touched, only `pinned_order`. When
+/// the replacement is already pinned the two trade places, so nobody falls
+/// off the top as a side effect of a swap; otherwise it takes the slot and
+/// the replaced bot drops back into the unpinned list. Both slots are read
+/// under the same write lock as the swap — see [`pin_transaction`].
+pub fn replace_pinned_bot(
+    conn: &Connection,
+    id: &str,
+    with_id: &str,
+) -> Result<Vec<String>, StoreError> {
+    if id == with_id {
+        return Err(StoreError::invalid("a bot cannot replace itself"));
+    }
+    let tx = pin_transaction(conn)?;
+    let current = pinnable_bot(&tx, id)?;
+    let slot = current
+        .pinned_order
+        .ok_or_else(|| StoreError::invalid("only a pinned bot can be replaced"))?;
+    let replacement = pinnable_bot(&tx, with_id)?;
+    // Vacate first: the partial unique index would refuse a moment where two
+    // rows hold the same slot.
+    tx.execute("UPDATE bots SET pinned_order = NULL WHERE id = ?1", [id])?;
+    tx.execute(
+        "UPDATE bots SET pinned_order = ?2 WHERE id = ?1",
+        params![with_id, slot],
+    )?;
+    if let Some(theirs) = replacement.pinned_order {
+        tx.execute(
+            "UPDATE bots SET pinned_order = ?2 WHERE id = ?1",
+            params![id, theirs],
+        )?;
+    }
+    let order = pinned_bot_ids(&tx)?;
+    tx.commit()?;
+    Ok(order)
 }

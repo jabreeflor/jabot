@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::error::StoreError;
 use super::models::{
     InboxEventRow, MessageReactionRow, NewThread, RunRow, SessionReceiptRow, ThreadRow,
-    TranscriptEventRow,
+    TranscriptEventRow, THREAD_TITLE_MAX,
 };
 use super::{
     map_inbox_event, map_receipt, map_run, map_thread, map_transcript, now_utc,
@@ -901,6 +901,316 @@ pub fn mark_inbox_read(conn: &Connection, thread_id: &str) -> Result<usize, Stor
         params![thread_id, now_utc()],
     )?;
     Ok(changed)
+}
+
+/// Give a thread a new title (JAB-003).
+///
+/// Trimmed, non-empty, and capped at [`THREAD_TITLE_MAX`] characters. A
+/// tombstoned thread is gone as far as every reader is concerned, so it is
+/// `NotFound` here too rather than a title nobody can see.
+///
+/// Deliberately leaves `updated_at` alone, for `set_thread_preview`'s reason:
+/// that column is the row's place in the sidebar, and renaming a thread is
+/// not news about its work — the row should not jump to the top for it.
+pub fn rename_thread(conn: &Connection, id: &str, title: &str) -> Result<ThreadRow, StoreError> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err(StoreError::invalid("thread title must not be empty"));
+    }
+    if title.chars().count() > THREAD_TITLE_MAX {
+        return Err(StoreError::invalid(format!(
+            "thread title must be at most {THREAD_TITLE_MAX} characters"
+        )));
+    }
+    let changed = conn.execute(
+        "UPDATE threads SET title = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+        params![id, title],
+    )?;
+    if changed == 0 {
+        return Err(StoreError::NotFound(id.to_string()));
+    }
+    get_thread(conn, id)?.ok_or_else(|| StoreError::NotFound(id.to_string()))
+}
+
+/// Which thread a Notification Center id is about, or `None` when the host
+/// cannot tell (JAB-002, JAB-007).
+///
+/// The renderer names the ids a row answers to, but a grouped row — one pull
+/// request with cards on two threads, say — answers to ids from more than one
+/// thread. Read scoping is only as good as this lookup, so it reads the owner
+/// from the row that minted each id rather than trusting the caller:
+///
+/// - an `inbox_events` id is owned by its `thread_id`;
+/// - a permission/question/plan request id by `permission_requests.thread_id`;
+/// - `schedule:<scheduleId>:<fireId>` by the fire's thread, falling back to the
+///   schedule's last thread for a fire that never reached one;
+/// - `pr:<prId>` by `thread_prs.thread_id`.
+///
+/// Anything else has no owner the host can prove, so it is never cleared by a
+/// scoped read.
+pub fn notification_owner_thread(
+    conn: &Connection,
+    id: &str,
+) -> Result<Option<String>, StoreError> {
+    let id = id.trim();
+    if let Some(thread) = conn
+        .query_row(
+            "SELECT thread_id FROM inbox_events WHERE id = ?1",
+            [id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+    {
+        return Ok(Some(thread));
+    }
+    if let Some(thread) = conn
+        .query_row(
+            "SELECT thread_id FROM permission_requests WHERE id = ?1",
+            [id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+    {
+        return Ok(Some(thread));
+    }
+    if let Some((schedule_id, fire_id)) = id
+        .strip_prefix("schedule:")
+        .and_then(|rest| rest.rsplit_once(':'))
+    {
+        let thread = conn
+            .query_row(
+                "SELECT COALESCE(schedule_fires.thread_id, schedules.last_thread_id)
+                   FROM schedule_fires
+                   JOIN schedules ON schedules.id = schedule_fires.schedule_id
+                  WHERE schedule_fires.id = ?1 AND schedule_fires.schedule_id = ?2",
+                params![fire_id, schedule_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        return Ok(thread);
+    }
+    if let Some(pr_id) = id.strip_prefix("pr:") {
+        let thread = conn
+            .query_row(
+                "SELECT thread_id FROM thread_prs WHERE id = ?1",
+                [pr_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        return Ok(thread);
+    }
+    Ok(None)
+}
+
+/// The bot a live thread belongs to, if any. Tombstoned threads own nothing.
+fn live_thread_bot(conn: &Connection, thread_id: &str) -> Result<Option<String>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT bot_id FROM threads WHERE id = ?1 AND deleted_at IS NULL",
+            [thread_id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+/// Whether `schedule:<scheduleId>:<fireId>` names a fire that really exists
+/// on a schedule this bot runs — the one owner a fire has before it lands on
+/// a thread. Only consulted when [`notification_owner_thread`] found no thread
+/// owner at all; a fire that *does* resolve to a thread is judged by that
+/// thread's bot, never overridden by the schedule's.
+fn schedule_fire_owned_by_bot(
+    conn: &Connection,
+    id: &str,
+    bot_id: &str,
+) -> Result<bool, StoreError> {
+    let Some((schedule_id, fire_id)) = id
+        .trim()
+        .strip_prefix("schedule:")
+        .and_then(|rest| rest.rsplit_once(':'))
+    else {
+        return Ok(false);
+    };
+    Ok(conn.query_row(
+        "SELECT EXISTS(
+             SELECT 1 FROM schedule_fires
+               JOIN schedules ON schedules.id = schedule_fires.schedule_id
+              WHERE schedule_fires.id = ?1
+                AND schedule_fires.schedule_id = ?2
+                AND schedules.bot_id = ?3
+         )",
+        params![fire_id, schedule_id, bot_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Clear one thread's Inbox cards and the Notification Center ids that belong
+/// to it, in one transaction (JAB-002).
+///
+/// `requested` is what the renderer named — the synthesized rows (a schedule
+/// fire, a pull request) that the bell counts but `inbox_events` does not
+/// hold, plus whatever card ids a grouped row carries. **Each one is checked
+/// against its real owner inside the transaction** and skipped unless that is
+/// this thread, so a grouped row that also carries another thread's card can
+/// never clear that other thread. `open_asks` are request ids the caller has
+/// already proved belong to this thread (live asks that may exist only in
+/// memory); they are marked as given.
+pub fn mark_thread_read(
+    conn: &Connection,
+    thread_id: &str,
+    requested: &[&str],
+    open_asks: &[&str],
+) -> Result<usize, StoreError> {
+    let tx = conn.unchecked_transaction()?;
+    let mut updated = tx.execute(
+        "UPDATE inbox_events SET read_at = ?2
+          WHERE thread_id = ?1 AND read_at IS NULL AND dismissed_at IS NULL",
+        params![thread_id, now_utc()],
+    )?;
+    // Pre-proved asks first: a live ask may exist only in memory, so the
+    // SQLite owner check below would refuse it. Only an id that has actually
+    // been accepted goes into `seen`, so the renderer naming the same ask
+    // never makes it skip the pass that would have cleared it.
+    let mut seen = std::collections::BTreeSet::new();
+    for id in open_asks {
+        let id = id.trim();
+        if !id.is_empty() && seen.insert(id) {
+            updated += mark_notification_read(&tx, id)?;
+        }
+    }
+    for id in requested {
+        let id = id.trim();
+        if id.is_empty() || seen.contains(id) {
+            continue;
+        }
+        if notification_owner_thread(&tx, id)?.as_deref() == Some(thread_id) {
+            seen.insert(id);
+            updated += mark_notification_read(&tx, id)?;
+        }
+    }
+    tx.commit()?;
+    Ok(updated)
+}
+
+/// Clear every Inbox card on every thread a bot owns — its standing thread
+/// and any code thread it started — plus the Notification Center ids that
+/// belong to those threads, in one transaction (JAB-007: "Mark all bot
+/// threads as read").
+///
+/// Keyed on `threads.bot_id` for [`count_unread_inbox_by_bot`]'s reason: one
+/// bot can own several generations of standing thread, and only the column is
+/// stable across them. Tombstoned threads are skipped because no reader can
+/// see their cards anyway. `requested` ids are owner-checked exactly as in
+/// [`mark_thread_read`], against the bot instead of one thread; `open_asks`
+/// are pre-proved.
+pub fn mark_bot_read(
+    conn: &Connection,
+    bot_id: &str,
+    requested: &[&str],
+    open_asks: &[&str],
+) -> Result<usize, StoreError> {
+    let tx = conn.unchecked_transaction()?;
+    let mut updated = tx.execute(
+        "UPDATE inbox_events SET read_at = ?2
+          WHERE read_at IS NULL AND dismissed_at IS NULL
+            AND thread_id IN (
+                SELECT id FROM threads WHERE bot_id = ?1 AND deleted_at IS NULL
+            )",
+        params![bot_id, now_utc()],
+    )?;
+    // Pre-proved asks first, for the reason given in [`mark_thread_read`].
+    let mut seen = std::collections::BTreeSet::new();
+    for id in open_asks {
+        let id = id.trim();
+        if !id.is_empty() && seen.insert(id) {
+            updated += mark_notification_read(&tx, id)?;
+        }
+    }
+    for id in requested {
+        let id = id.trim();
+        if id.is_empty() || seen.contains(id) {
+            continue;
+        }
+        // A thread owner, when there is one, decides — even for a schedule
+        // fire. The schedule is only asked about a fire that exists and has
+        // landed on no thread yet.
+        let owned = match notification_owner_thread(&tx, id)? {
+            Some(thread) => live_thread_bot(&tx, &thread)?.as_deref() == Some(bot_id),
+            None => schedule_fire_owned_by_bot(&tx, id, bot_id)?,
+        };
+        if owned {
+            seen.insert(id);
+            updated += mark_notification_read(&tx, id)?;
+        }
+    }
+    tx.commit()?;
+    Ok(updated)
+}
+
+/// Every unread, undismissed card on a live thread, newest first, with no
+/// page limit (JAB-002).
+///
+/// `inbox/list` answers a page of history; a thread whose only unread card is
+/// older than that page would lose its dot and its Mark as read. Unread cards
+/// are what the user still owes, so they are always returned whole.
+pub fn list_unread_inbox_events(conn: &Connection) -> Result<Vec<InboxEventRow>, StoreError> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {INBOX_COLUMNS} FROM inbox_events
+         WHERE thread_id IN (SELECT id FROM threads WHERE deleted_at IS NULL)
+           AND read_at IS NULL AND dismissed_at IS NULL
+         ORDER BY created_at DESC, rowid DESC"
+    ))?;
+    let rows = stmt
+        .query_map([], map_inbox_event)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Which bot owns each live thread — every one, not only the threads a page
+/// of cards happens to mention (JAB-007). A standing thread has no folder, so
+/// the sidebar's folder list never carries its owner; this does.
+pub fn thread_bot_owners(conn: &Connection) -> Result<HashMap<String, String>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, bot_id FROM threads WHERE bot_id IS NOT NULL AND deleted_at IS NULL",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut owners = HashMap::new();
+    for row in rows {
+        let (thread, bot) = row?;
+        owners.insert(thread, bot);
+    }
+    Ok(owners)
+}
+
+/// The distinct threads with unread cards, per bot (JAB-007's `(N)`).
+///
+/// [`count_unread_inbox_by_bot`] counts cards; a menu that says "mark all bot
+/// threads as read" is counting threads, and two cards on one thread are one
+/// thread. Same predicate as the card count, so the two never disagree about
+/// *whether* a bot has something waiting.
+pub fn unread_threads_by_bot(
+    conn: &Connection,
+) -> Result<HashMap<String, std::collections::BTreeSet<String>>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT threads.bot_id, threads.id FROM inbox_events
+         JOIN threads ON threads.id = inbox_events.thread_id
+         WHERE inbox_events.read_at IS NULL AND inbox_events.dismissed_at IS NULL
+           AND threads.bot_id IS NOT NULL
+           AND threads.deleted_at IS NULL
+           AND (threads.state IN ('folded', 'resurfaced') OR inbox_events.kind = 'pr')",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut out: HashMap<String, std::collections::BTreeSet<String>> = HashMap::new();
+    for row in rows {
+        let (bot, thread) = row?;
+        out.entry(bot).or_default().insert(thread);
+    }
+    Ok(out)
 }
 
 /// Mark every unread, undismissed Inbox event read (JAB-012 "Mark all read").

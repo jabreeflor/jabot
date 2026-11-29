@@ -109,6 +109,9 @@ pub struct BotRow {
     pub updated_at: String,
     /// The uploaded icon as a `data:` URL, or `None` for the colour mark.
     pub image: Option<String>,
+    /// Slot under Chief in the sidebar, `0` first; `None` is "not pinned"
+    /// (JAB-006). Kept contiguous by every write in `catalog.rs`.
+    pub pinned_order: Option<i64>,
 }
 
 /// What `crew/create` writes. `is_chief` is absent on purpose: the seat is
@@ -770,3 +773,8 @@ pub struct BoardCardPatch {
     pub linked_pr_url: Option<Option<String>>,
     pub sort_order: Option<i64>,
 }
+
+/// The longest title `thread/rename` accepts (JAB-003). A sidebar row shows a
+/// few dozen characters; this only keeps a pasted paragraph from becoming a
+/// title. Mirrored by `THREAD_TITLE_MAX` in `src/components/ThreadDialogs.tsx`.
+pub const THREAD_TITLE_MAX: usize = 200;

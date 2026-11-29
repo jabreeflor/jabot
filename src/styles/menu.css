@@ -1,52 +1,345 @@
 /*
- * Right-click menu on a thread row. Positioned in JS because it follows the
- * pointer; clamped by the component so it never opens off-screen.
+ * Row context menus (JAB-001): one primitive (`ContextMenu.tsx`) for the
+ * thread menu and the bot menu. Positioned in JS because it follows the
+ * pointer, and clamped there against its measured size so it never opens
+ * off-screen.
+ *
+ * The shape follows the platform menus it sits beside: a raised card, a
+ * 28px row with a 16px glyph, the label, and a quiet single-letter key on
+ * the right. Focus and hover are the same highlight, because a menu is
+ * walked with either and the item under the highlight is the one Enter picks.
  */
+
+:root {
+  /* Delete's text, its accelerator, the tint behind it when highlighted, and
+     every other item's accelerator. Each foreground clears WCAG AA (4.5:1)
+     on both the menu card and its own highlight — measured, not eyeballed:
+
+       dark   label #f2867b  6.33 rest · 5.54 hover/focus
+              key   #f07c71  5.85 rest · 5.12 hover/focus
+              other key #a1a1a7  6.10 rest · 4.90 hover/focus
+       light  label #b0281f  5.98 rest · 5.17 hover/focus
+              key   #b23a30  5.35 rest · 4.62 hover/focus
+              other key #616166  5.55 rest · 5.17 hover/focus
+
+     The tint is a 10% wash of the red over the card; at the old 16% the
+     light label fell to 4.08:1 and the `D` sat at 3.4:1 even at rest. */
+  --menu-danger: #f2867b;
+  --menu-danger-key: #f07c71;
+  --menu-danger-tint: color-mix(in srgb, #e8695d 10%, var(--raise2-solid));
+  --menu-key: #a1a1a7;
+  /* The unread dot on a thread row — the one Mark as read clears. Blue rather
+     than the bot's red: red on an avatar means "this needs you"; a blue dot on
+     a row means "you have not looked yet", the reading every mail and chat
+     client has trained. */
+  --unread: #4c9bff;
+  --menu-shadow:
+    0 0 0 0.5px rgba(0, 0, 0, 0.35), 0 12px 32px rgba(0, 0, 0, 0.5),
+    0 2px 6px rgba(0, 0, 0, 0.3);
+}
+
+[data-theme="light"] {
+  --menu-danger: #b0281f;
+  --menu-danger-key: #b23a30;
+  --menu-danger-tint: color-mix(in srgb, #c4382d 10%, var(--raise2-solid));
+  --menu-key: #616166;
+  --unread: #1f6feb;
+  --menu-shadow:
+    0 0 0 0.5px rgba(0, 0, 0, 0.06), 0 12px 32px rgba(0, 0, 0, 0.14),
+    0 2px 6px rgba(0, 0, 0, 0.08);
+}
+
+@keyframes ctx-menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97) translateY(-2px);
+  }
+}
 
 .ctx-menu {
   position: fixed;
   z-index: 300;
-  background: var(--raise2);
+  background: var(--raise2-solid);
   border: 1px solid var(--edge-menu);
-  border-radius: 13px;
+  border-radius: 12px;
   padding: 5px;
-  min-width: 180px;
-  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55);
+  min-width: 210px;
+  max-width: 320px;
+  box-shadow: var(--menu-shadow);
+  transform-origin: top left;
+  animation: ctx-menu-in 110ms ease-out;
+  user-select: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ctx-menu {
+    animation: none;
+  }
 }
 
 .ctx-menu button {
   display: flex;
   width: 100%;
-  gap: 9px;
+  gap: 10px;
   align-items: center;
+  min-height: 30px;
   background: none;
   border: 0;
   color: var(--ink);
+  font: inherit;
   font-size: var(--fs-body);
-  padding: var(--sp-3) 11px;
-  border-radius: 9px;
+  padding: 5px 9px;
+  border-radius: 7px;
   cursor: pointer;
   text-align: left;
+  outline: none;
 }
 
-.ctx-menu button:hover {
-  background: var(--raise);
+.ctx-menu button:hover:not([aria-disabled]),
+.ctx-menu button:focus-visible,
+.ctx-menu button:focus:not([aria-disabled]) {
+  background: var(--raise-hover-solid);
+}
+
+.ctx-menu button:focus-visible {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 22%, transparent);
+}
+
+.ctx-menu button[aria-disabled] {
+  cursor: default;
+  color: var(--faint);
 }
 
 .ctx-menu button.danger {
-  color: var(--danger);
+  color: var(--menu-danger);
 }
 
-.ctx-menu button svg {
-  width: 15px;
-  height: 15px;
+.ctx-menu button.danger:hover,
+.ctx-menu button.danger:focus {
+  background: var(--menu-danger-tint);
+}
+
+.ctx-menu .ctx-ic {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
   flex: none;
+  color: var(--dim);
+}
+
+.ctx-menu button.danger .ctx-ic {
+  color: inherit;
+}
+
+.ctx-menu button[aria-disabled] .ctx-ic {
+  color: var(--faint);
+  opacity: 0.7;
+}
+
+.ctx-menu .ctx-ic svg {
+  width: 16px;
+  height: 16px;
+}
+
+.ctx-menu .ctx-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The accelerator: there, but never louder than the label beside it. */
+.ctx-menu .ctx-key {
+  flex: none;
+  min-width: 14px;
+  margin-left: var(--sp-4);
+  font: 500 11.5px var(--font-ui);
+  color: var(--menu-key);
+  text-align: right;
+  letter-spacing: 0.02em;
+}
+
+.ctx-menu button.danger .ctx-key {
+  color: var(--menu-danger-key);
+}
+
+/* A disabled item's key is as quiet as its label: it is not on offer. */
+.ctx-menu button[aria-disabled] .ctx-key {
+  color: var(--faint);
 }
 
 .ctx-menu .sep {
   height: 1px;
   background: var(--edge-menu);
-  margin: var(--sp-1) var(--sp-2);
+  margin: 4px 6px;
+}
+
+/* ---- the row a menu is open on -------------------------------------------
+   Held highlighted while its menu is up, so a mis-aimed right-click is
+   visible before anything in the menu is picked. */
+
+.thread-row[data-menu-open],
+.bot-row[data-menu-open] {
+  background: var(--raise);
+  box-shadow: inset 0 0 0 1px var(--edge-menu);
+}
+
+/* ---- unread & pinned marks ---------------------------------------------- */
+
+.thread-row .title {
+  flex: 1;
+  min-width: 0;
+}
+
+.thread-row .unread-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-right: 2px;
+  border-radius: 50%;
+  background: var(--unread);
+}
+
+.thread-row.unread .title {
+  font-weight: 600;
+}
+
+/* A pin you notice when you look for it: the row's own ink, dimmed, at the
+   size of a lowercase letter. Inline, so a row without one lays out exactly
+   as it did before pins existed and the name still ellipses as one line. */
+.bot-row .pin-mark {
+  display: inline-block;
+  margin-left: 5px;
+  vertical-align: -1px;
+  color: var(--faint);
+  line-height: 0;
+}
+
+.bot-row .pin-mark svg {
+  width: 11px;
+  height: 11px;
+  transform: rotate(35deg);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ---- rename / delete / replace cards ------------------------------------ */
+
+.modal.rename-modal,
+.modal.confirm-modal {
+  width: 420px;
+}
+
+.modal.rename-modal .mlab {
+  margin-top: 0;
+}
+
+.modal .rename-error {
+  margin-top: var(--sp-3);
+}
+
+.modal.confirm-modal .confirm-body {
+  margin: 0;
+  color: var(--dim);
+  font-size: var(--fs-body);
+  line-height: 1.55;
+}
+
+.modal.confirm-modal .confirm-target {
+  color: var(--ink);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+/* Destroys, and says so in its fill rather than only its text. Not `.danger`:
+   in a modal's action row that class floats the button left, which is where
+   a secondary destructive verb goes — this one *is* the primary action. */
+/* A deeper red than `--danger` so white text on it clears WCAG AA (4.5:1)
+   in both themes; the coral is for text on a dark surface, not for a fill. */
+.btn.destructive {
+  background: #c4382d;
+  color: #fff;
+}
+
+.btn.destructive:hover:not(:disabled) {
+  background: #ab2f25;
+}
+
+.modal.replace-modal {
+  width: 440px;
+}
+
+.modal .replace-lede {
+  margin: calc(var(--sp-6) * -0.5) 0 var(--sp-4);
+  color: var(--dim);
+  font-size: var(--fs-body);
+  line-height: 1.5;
+}
+
+.replace-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.replace-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  width: 100%;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid transparent;
+  border-radius: var(--r-md);
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  --blob-size: 32px;
+}
+
+.replace-row:hover:not(:disabled),
+.replace-row:focus-visible {
+  background: var(--raise);
+  border-color: var(--edge-menu);
+  outline: none;
+}
+
+.replace-row:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.replace-row .who {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.replace-row .nm {
+  color: var(--ink);
+  font-size: var(--fs-ui);
+  font-weight: 500;
+}
+
+.replace-row .say {
+  color: var(--faint);
+  font-size: var(--fs-meta);
 }
 
 /*

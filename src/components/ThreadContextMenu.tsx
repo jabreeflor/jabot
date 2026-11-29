@@ -1,36 +1,44 @@
-//! Right-click on a thread row.
+//! Right-click (or Menu key / Shift+F10) on a code thread row (JAB-001).
 //!
-//! Neither fold item is a delete — the thread keeps running, it just stops
-//! taking up sidebar space until it has something to say (#5). They differ only
-//! in the policy they leave behind: "Disappear until done" keeps whatever the
-//! thread already had, and "Wait for Inbox" is the quieter one that lets the
-//! host answer reads while nobody is watching (#26). Both are hidden for a row
-//! that cannot be folded, because the transition table refuses to re-sleep a
-//! thread that has already come back to you.
+//! Four verbs, in the order the reference menus put them: **Mark as read**,
+//! **Rename**, **Archive**, and — alone below a rule, in red — **Delete**.
+//! Mark as read is offered only when the row is actually unread; drawn
+//! disabled otherwise, so the menu keeps its shape and the item says why it
+//! cannot be picked rather than vanishing.
 //!
-//! The menu names the thread so a mis-aimed right-click is obvious before the
-//! destructive item is clicked.
+//! The two fold items stay, in their own group. Neither is a delete — the
+//! thread keeps running, it just stops taking up sidebar space until it has
+//! something to say (#5) — and they differ only in the policy they leave
+//! behind: "Disappear until done" keeps whatever the thread already had, and
+//! "Wait for Inbox" is the quieter one that lets the host answer reads while
+//! nobody is watching (#26). Both are hidden for a row that cannot be folded,
+//! because the transition table refuses to re-sleep a thread that has already
+//! come back to you.
+//!
+//! Delete never runs from here. It asks first, naming the thread — see
+//! `ConfirmDeleteDialog`.
 
-import { useEffect, useRef } from "react";
-
+import { ContextMenu, type MenuEntry, type MenuPosition } from "./ContextMenu";
 import { canFold } from "./FoldButton";
-import { ArchiveIcon, InboxIcon, TrashIcon } from "./Icon";
+import {
+  ArchiveIcon,
+  InboxIcon,
+  MarkReadIcon,
+  PencilIcon,
+  TrashIcon,
+} from "./Icon";
 import type { FoldPolicy, ThreadState } from "./types";
-import { uiScale } from "./uiScale";
 
-/** Roughly the menu's own size; keeps it on screen near the window edges. */
-const MENU_W = 195;
-const MENU_H = 190;
-
-export interface MenuPosition {
-  x: number;
-  y: number;
-}
+export type { MenuPosition } from "./ContextMenu";
 
 export function ThreadContextMenu({
   threadTitle,
   threadState,
+  unread = false,
   position,
+  returnFocus,
+  onMarkRead,
+  onRename,
   onFold,
   onArchive,
   onDelete,
@@ -39,73 +47,87 @@ export function ThreadContextMenu({
   threadTitle: string;
   /** Decides whether the fold items are offered at all. */
   threadState: ThreadState;
+  /** Whether the row has anything unread — enables Mark as read. */
+  unread?: boolean;
   position: MenuPosition;
+  /** The row the menu was raised from; focus goes back to it on close. */
+  returnFocus?: HTMLElement | null;
+  onMarkRead?: () => void;
+  onRename?: () => void;
   /** `undefined` policy is "Disappear until done" — keep the current one. */
   onFold: (policy?: FoldPolicy) => void;
   onArchive: () => void;
+  /** Asks for confirmation; never deletes on its own. */
   onDelete: () => void;
   onClose: () => void;
 }) {
-  const menuRef = useRef<HTMLDivElement>(null);
+  const entries: MenuEntry[] = [];
+  if (onMarkRead) {
+    entries.push(
+      {
+        id: "mark-read",
+        label: "Mark as read",
+        icon: <MarkReadIcon />,
+        shortcut: "u",
+        disabled: !unread,
+        onSelect: onMarkRead,
+      },
+      { kind: "separator", id: "sep-read" },
+    );
+  }
+  if (onRename) {
+    entries.push({
+      id: "rename",
+      label: "Rename",
+      icon: <PencilIcon />,
+      shortcut: "r",
+      onSelect: onRename,
+    });
+  }
+  entries.push({
+    id: "archive",
+    label: "Archive",
+    icon: <ArchiveIcon />,
+    shortcut: "a",
+    onSelect: onArchive,
+  });
+  if (canFold(threadState)) {
+    entries.push(
+      { kind: "separator", id: "sep-fold" },
+      {
+        id: "fold",
+        label: "Disappear until done",
+        icon: <InboxIcon />,
+        onSelect: () => onFold(),
+      },
+      {
+        id: "fold-wait",
+        label: "Wait for Inbox",
+        icon: <InboxIcon />,
+        onSelect: () => onFold("wait_for_inbox"),
+      },
+    );
+  }
+  entries.push(
+    { kind: "separator", id: "sep-delete" },
+    {
+      id: "delete",
+      label: "Delete",
+      icon: <TrashIcon />,
+      shortcut: "d",
+      danger: true,
+      onSelect: onDelete,
+    },
+  );
 
-  useEffect(() => {
-    menuRef.current?.querySelector("button")?.focus();
-  }, []);
-
-  useEffect(() => {
-    function onPointerDown(event: MouseEvent) {
-      if (!menuRef.current?.contains(event.target as Node)) onClose();
-    }
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") onClose();
-    }
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [onClose]);
-
-  // The pointer arrives in screen pixels; the menu is laid out in zoomed ones.
-  const scale = uiScale();
   return (
-    <div
-      className="ctx-menu"
-      role="menu"
-      aria-label={threadTitle}
-      ref={menuRef}
-      style={{
-        left: Math.min(position.x, window.innerWidth - MENU_W * scale) / scale,
-        top: Math.min(position.y, window.innerHeight - MENU_H * scale) / scale,
-      }}
-    >
-      {canFold(threadState) && (
-        <>
-          <button type="button" role="menuitem" onClick={() => onFold()}>
-            <InboxIcon /> Disappear until done
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => onFold("wait_for_inbox")}
-          >
-            <InboxIcon /> Wait for Inbox
-          </button>
-        </>
-      )}
-      <button type="button" role="menuitem" onClick={onArchive}>
-        <ArchiveIcon /> Archive
-      </button>
-      <div className="sep" />
-      <button
-        type="button"
-        role="menuitem"
-        className="danger"
-        onClick={onDelete}
-      >
-        <TrashIcon /> Delete
-      </button>
-    </div>
+    <ContextMenu
+      label={threadTitle}
+      position={position}
+      returnFocus={returnFocus}
+      entries={entries}
+      onClose={onClose}
+      className="thread-menu"
+    />
   );
 }

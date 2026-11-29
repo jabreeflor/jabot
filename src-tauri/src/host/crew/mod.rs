@@ -45,8 +45,9 @@ use std::path::PathBuf;
 
 use super::protocol::error::RpcError;
 use super::protocol::methods::{
-    BotTemplateView, BotView, CrewCreateParams, CrewHostToolView, CrewListResult, CrewRefParams,
-    CrewRemoveResult, CrewUpdateParams,
+    BotMarkReadParams, BotTemplateView, BotView, CrewCreateParams, CrewHostToolView,
+    CrewListResult, CrewPinParams, CrewPinResult, CrewRefParams, CrewRemoveResult,
+    CrewReplacePinParams, CrewUpdateParams, InboxMarkReadResult,
 };
 use super::store::{BotPatch, BotRow, NewBot, Store, StoreError};
 use super::tools::catalog::CATALOG;
@@ -176,13 +177,43 @@ impl HostSession {
         // And one for every chat row's second line, for the same reason (#6:
         // a face is a conversation, and a conversation says what it is about).
         let previews = self.crew_store()?.bot_previews().map_err(internal)?;
+        // "Mark all bot threads as read (N)" counts *threads*: two cards on one
+        // thread are one, and an unread ask on a standing thread is one even
+        // though `inbox_events` holds no card for it (JAB-007).
+        let mut unread_threads = self
+            .crew_store()?
+            .unread_threads_by_bot()
+            .map_err(internal)?;
+        let owners = self.crew_store()?.thread_bot_owners().map_err(internal)?;
+        let read: std::collections::HashSet<String> = self
+            .crew_store()?
+            .list_notification_reads()
+            .map_err(internal)?
+            .into_iter()
+            .collect();
+        for (request, thread) in self.open_asks()? {
+            if read.contains(&request) {
+                continue;
+            }
+            if let Some(bot) = owners.get(&thread) {
+                unread_threads
+                    .entry(bot.clone())
+                    .or_default()
+                    .insert(thread);
+            }
+        }
         let bots = rows
             .into_iter()
             .map(|row| {
                 self.ensure_memory(&row);
                 let waiting = unread.get(&row.id).copied().unwrap_or(0);
                 let preview = previews.get(&row.id).cloned();
-                self.bot_view(row, waiting, preview)
+                let threads = unread_threads
+                    .get(&row.id)
+                    .map_or(0, |set| set.len() as i64);
+                let mut view = self.bot_view(row, waiting, preview);
+                view.unread_threads = threads;
+                view
             })
             .collect();
         Ok(CrewListResult {
@@ -350,6 +381,79 @@ impl HostSession {
         })
     }
 
+    /// Pin a bot under Chief, or unpin it (JAB-006). Touches nothing but the
+    /// slot: the bot's configuration, threads and running sessions are
+    /// exactly as they were.
+    pub fn crew_pin(&mut self, params: CrewPinParams) -> Result<CrewPinResult, RpcError> {
+        let pinned = self
+            .crew_store()?
+            .set_bot_pinned(&params.bot_id, params.pinned)
+            .map_err(|err| pin_error(err, &params.bot_id))?;
+        Ok(CrewPinResult { pinned })
+    }
+
+    /// Put `withBotId` in the slot `botId` holds (JAB-008). A replacement
+    /// that was already pinned trades places; otherwise the replaced bot
+    /// drops back to the unpinned list. Like `crew/pin`, only the slot moves.
+    pub fn crew_replace_pin(
+        &mut self,
+        params: CrewReplacePinParams,
+    ) -> Result<CrewPinResult, RpcError> {
+        let store = self.crew_store()?;
+        if store
+            .get_bot(&params.with_bot_id)
+            .map_err(internal)?
+            .is_none()
+        {
+            return Err(bot_not_found(&params.with_bot_id));
+        }
+        let pinned = store
+            .replace_pinned_bot(&params.bot_id, &params.with_bot_id)
+            .map_err(|err| pin_error(err, &params.bot_id))?;
+        Ok(CrewPinResult { pinned })
+    }
+
+    /// Mark every unread card on every thread this bot owns read, in one
+    /// transaction (JAB-007). Answers with the Inbox's new badge count so the
+    /// bell can redraw from the same reply.
+    pub fn bot_mark_read(
+        &mut self,
+        params: BotMarkReadParams,
+    ) -> Result<InboxMarkReadResult, RpcError> {
+        if self
+            .crew_store()?
+            .get_bot(&params.bot_id)
+            .map_err(internal)?
+            .is_none()
+        {
+            return Err(bot_not_found(&params.bot_id));
+        }
+        // Open asks on this bot's threads are cleared on the host's word, not
+        // the renderer's: a standing thread has no folder, so the renderer
+        // may not know whose it is (JAB-007).
+        let owners = self.crew_store()?.thread_bot_owners().map_err(internal)?;
+        let asks: Vec<String> = self
+            .open_asks()?
+            .into_iter()
+            .filter(|(_, thread)| owners.get(thread) == Some(&params.bot_id))
+            .map(|(request, _)| request)
+            .collect();
+        let asks: Vec<&str> = asks.iter().map(String::as_str).collect();
+        let extra: Vec<&str> = params
+            .notification_ids
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|id| id.trim())
+            .collect();
+        let store = self.crew_store()?;
+        let updated = store
+            .mark_bot_read(&params.bot_id, &extra, &asks)
+            .map_err(store_error)?;
+        let unread = store.count_unread_inbox(None).map_err(internal)?;
+        Ok(InboxMarkReadResult { updated, unread })
+    }
+
     /// Where this bot's markdown lives, or `None` on a host with no data
     /// directory — an ephemeral host has nowhere to put one, and saying so is
     /// better than naming a path that will never exist.
@@ -393,7 +497,11 @@ impl HostSession {
             is_chief: row.is_chief,
             template_id: row.template_id,
             sort_order: row.sort_order,
+            pinned_order: row.pinned_order,
             unread,
+            // Filled in by `crew/list`, the one reader that draws the menu
+            // count; a single-row answer has no business computing it.
+            unread_threads: 0,
             preview,
             created_at: row.created_at,
             updated_at: row.updated_at,
@@ -547,6 +655,16 @@ fn store_error(err: StoreError) -> RpcError {
     }
 }
 
+/// A pin aimed at a bot that is not there is `botId`'s not-found; anything
+/// the store refused on shape (Chief, self-replace, not pinned) is the
+/// caller's mistake.
+fn pin_error(err: StoreError, bot_id: &str) -> RpcError {
+    match err {
+        StoreError::NotFound(_) => bot_not_found(bot_id),
+        other => store_error(other),
+    }
+}
+
 fn internal(err: StoreError) -> RpcError {
     RpcError::Internal(err.to_string())
 }
@@ -557,8 +675,8 @@ mod tests {
     use crate::host::protocol::error::{CHIEF_REQUIRED, INVALID_PARAMS};
     use crate::host::protocol::jsonrpc::{JsonRpcRequest, RequestId};
     use crate::host::protocol::{
-        CREW_CREATE, CREW_LIST, CREW_REMOVE, CREW_THREAD, CREW_UPDATE, HOST_HELLO, THREAD_OPEN,
-        THREAD_STATE,
+        BOT_MARK_READ, CREW_CREATE, CREW_LIST, CREW_PIN, CREW_REMOVE, CREW_REPLACE_PIN,
+        CREW_THREAD, CREW_UPDATE, HOST_HELLO, INBOX_LIST, THREAD_OPEN, THREAD_STATE,
     };
     use serde_json::{json, Value};
 
@@ -1123,5 +1241,319 @@ mod tests {
                 "Chief carries {tool}, which nothing can label"
             );
         }
+    }
+
+    fn bot_id(bot: &Value) -> String {
+        bot["botId"].as_str().unwrap().to_string()
+    }
+
+    /// The crew list's names in the order it answers them.
+    fn order(session: &mut HostSession) -> Vec<String> {
+        bots(session)
+            .iter()
+            .map(|bot| bot["name"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn pinned(result: &Value) -> Vec<String> {
+        result["pinned"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// JAB-006: pinned bots come straight after Chief, in the order they
+    /// were pinned, and the order outlives the process.
+    #[test]
+    fn pinned_bots_list_after_chief_in_pin_order_and_survive_a_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let (writer, scout) = {
+            let mut session = HostSession::load(&data);
+            session.handle_request(req(1, HOST_HELLO, None));
+            let writer = bot_id(&add_bot(&mut session, "Writer"));
+            let scout = bot_id(&add_bot(&mut session, "Scout"));
+            let before = order(&mut session);
+
+            let first = ok(
+                &mut session,
+                CREW_PIN,
+                json!({ "botId": scout, "pinned": true }),
+            );
+            assert_eq!(pinned(&first), vec![scout.clone()]);
+            let second = ok(
+                &mut session,
+                CREW_PIN,
+                json!({ "botId": writer, "pinned": true }),
+            );
+            assert_eq!(pinned(&second), vec![scout.clone(), writer.clone()]);
+            // Pinning twice keeps the slot: a double click cannot reshuffle.
+            let again = ok(
+                &mut session,
+                CREW_PIN,
+                json!({ "botId": scout, "pinned": true }),
+            );
+            assert_eq!(pinned(&again), vec![scout.clone(), writer.clone()]);
+
+            let listed = bots(&mut session);
+            assert!(listed[0]["isChief"].as_bool().unwrap());
+            assert_eq!(listed[1]["name"], "Scout");
+            assert_eq!(listed[1]["pinnedOrder"], json!(0));
+            assert_eq!(listed[2]["name"], "Writer");
+            assert_eq!(listed[2]["pinnedOrder"], json!(1));
+            // Everyone else keeps the order they had, and no pin field.
+            let rest: Vec<&Value> = listed[3..].iter().collect();
+            assert!(rest.iter().all(|bot| bot.get("pinnedOrder").is_none()));
+            assert_eq!(listed.len(), before.len());
+            (writer, scout)
+        };
+
+        let mut reloaded = HostSession::load(&data);
+        reloaded.handle_request(req(1, HOST_HELLO, None));
+        let names = order(&mut reloaded);
+        assert_eq!(&names[1..3], ["Scout", "Writer"]);
+
+        // Unpinning closes the gap rather than leaving slot 0 empty.
+        let after = ok(
+            &mut reloaded,
+            CREW_PIN,
+            json!({ "botId": scout, "pinned": false }),
+        );
+        assert_eq!(pinned(&after), vec![writer.clone()]);
+        let listed = bots(&mut reloaded);
+        assert_eq!(find(&listed, "Writer")["pinnedOrder"], json!(0));
+        assert!(find(&listed, "Scout").get("pinnedOrder").is_none());
+    }
+
+    /// Chief is first by construction; a pin would be a second idea of "top".
+    #[test]
+    fn chief_cannot_be_pinned_and_an_unknown_bot_is_not_found() {
+        let (mut session, _dir) = host();
+        let chief = bot_id(
+            bots(&mut session)
+                .iter()
+                .find(|bot| bot["isChief"] == json!(true))
+                .unwrap(),
+        );
+        let refused = err(
+            &mut session,
+            CREW_PIN,
+            json!({ "botId": chief, "pinned": true }),
+        );
+        assert_eq!(refused.code, INVALID_PARAMS);
+        let missing = err(
+            &mut session,
+            CREW_PIN,
+            json!({ "botId": "nobody", "pinned": true }),
+        );
+        assert!(missing.message.contains("no such bot"), "{:?}", missing);
+        let blank = err(
+            &mut session,
+            CREW_PIN,
+            json!({ "botId": " ", "pinned": true }),
+        );
+        assert_eq!(blank.code, INVALID_PARAMS);
+    }
+
+    /// JAB-008: replace swaps who sits in a slot and nothing else — config,
+    /// standing thread and its cards are untouched for both bots.
+    #[test]
+    fn replacing_a_pinned_bot_moves_only_the_slot() {
+        let (mut session, _dir) = host();
+        let writer = bot_id(&add_bot(&mut session, "Writer"));
+        let scout = bot_id(&add_bot(&mut session, "Scout"));
+        let critic = bot_id(&add_bot(&mut session, "Critic"));
+        let writer_thread = ok(&mut session, CREW_THREAD, json!({ "botId": writer }))["threadId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        ok(
+            &mut session,
+            CREW_PIN,
+            json!({ "botId": writer, "pinned": true }),
+        );
+        ok(
+            &mut session,
+            CREW_PIN,
+            json!({ "botId": scout, "pinned": true }),
+        );
+        let before = find(&bots(&mut session), "Writer").clone();
+
+        // An unpinned replacement takes the slot; the replaced bot drops out.
+        let swapped = ok(
+            &mut session,
+            CREW_REPLACE_PIN,
+            json!({ "botId": writer, "withBotId": critic }),
+        );
+        assert_eq!(pinned(&swapped), vec![critic.clone(), scout.clone()]);
+        let listed = bots(&mut session);
+        let after = find(&listed, "Writer");
+        assert!(after.get("pinnedOrder").is_none());
+        for field in ["instructions", "harnessId", "tools", "color", "name"] {
+            assert_eq!(after[field], before[field], "{field}");
+        }
+        // The standing thread is the same row it was.
+        let state = ok(
+            &mut session,
+            THREAD_STATE,
+            json!({ "threadId": writer_thread }),
+        );
+        assert_eq!(state["botId"], json!(writer));
+        let again = ok(&mut session, CREW_THREAD, json!({ "botId": writer }));
+        assert_eq!(again["threadId"], json!(writer_thread));
+
+        // A pinned replacement trades places, so nobody falls off the top.
+        let traded = ok(
+            &mut session,
+            CREW_REPLACE_PIN,
+            json!({ "botId": critic, "withBotId": scout }),
+        );
+        assert_eq!(pinned(&traded), vec![scout.clone(), critic.clone()]);
+
+        // The refusals: not pinned, self, unknown.
+        let unpinned = err(
+            &mut session,
+            CREW_REPLACE_PIN,
+            json!({ "botId": writer, "withBotId": scout }),
+        );
+        assert_eq!(unpinned.code, INVALID_PARAMS);
+        let itself = err(
+            &mut session,
+            CREW_REPLACE_PIN,
+            json!({ "botId": scout, "withBotId": scout }),
+        );
+        assert_eq!(itself.code, INVALID_PARAMS);
+        let unknown = err(
+            &mut session,
+            CREW_REPLACE_PIN,
+            json!({ "botId": scout, "withBotId": "nobody" }),
+        );
+        assert!(unknown.message.contains("no such bot"), "{:?}", unknown);
+        assert_eq!(
+            pinned(&ok(
+                &mut session,
+                CREW_PIN,
+                json!({ "botId": scout, "pinned": true })
+            )),
+            vec![scout.clone(), critic.clone()]
+        );
+    }
+
+    /// Removing a pinned bot closes its slot.
+    #[test]
+    fn removing_a_pinned_bot_closes_up_the_slots() {
+        let (mut session, _dir) = host();
+        let writer = bot_id(&add_bot(&mut session, "Writer"));
+        let scout = bot_id(&add_bot(&mut session, "Scout"));
+        ok(
+            &mut session,
+            CREW_PIN,
+            json!({ "botId": writer, "pinned": true }),
+        );
+        ok(
+            &mut session,
+            CREW_PIN,
+            json!({ "botId": scout, "pinned": true }),
+        );
+        ok(&mut session, CREW_REMOVE, json!({ "botId": writer }));
+        assert_eq!(find(&bots(&mut session), "Scout")["pinnedOrder"], json!(0));
+    }
+
+    /// JAB-007: one call clears every card on every thread this bot owns,
+    /// and only this bot's.
+    #[test]
+    fn bot_mark_read_clears_every_thread_the_bot_owns_and_nobody_elses() {
+        let (mut session, _dir) = host();
+        let writer = bot_id(&add_bot(&mut session, "Writer"));
+        let scout = bot_id(&add_bot(&mut session, "Scout"));
+        let mut threads = Vec::new();
+        for bot in [&writer, &scout] {
+            let thread = ok(&mut session, CREW_THREAD, json!({ "botId": bot }))["threadId"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            threads.push(thread);
+        }
+        // A code thread Writer also owns.
+        ok(
+            &mut session,
+            THREAD_OPEN,
+            json!({
+                "threadId": "t-writer-code",
+                "title": "Polish copy",
+                "cwd": std::env::temp_dir().to_string_lossy(),
+                "harnessId": "claude",
+                "botId": writer,
+            }),
+        );
+        threads.push("t-writer-code".into());
+        let store = session.store.as_ref().expect("store");
+        for thread in &threads {
+            store.set_thread_state(thread, "folded").unwrap();
+            store
+                .resurface_thread(
+                    thread, "folded", "done", "done", "Finished", "finished", None, None,
+                )
+                .unwrap();
+        }
+        // A second card on Writer's code thread: still one *thread*.
+        store
+            .insert_inbox_event("t-writer-code", None, "pr", "PR #4", "Red", None)
+            .unwrap();
+        // An ask on Writer's folderless standing thread — the renderer has no
+        // folder row to learn the owner from, so it will not name it — and
+        // one on Scout's, which it names by mistake.
+        let ask = |id: &str, thread: &str| crate::host::store::NewPermissionRequest {
+            id: id.into(),
+            thread_id: thread.into(),
+            run_id: None,
+            kind: Some("execute".into()),
+            title: "Run a command".into(),
+            subject_json: "{}".into(),
+            options_json: "[]".into(),
+            ask: "permission".into(),
+            method: None,
+        };
+        store
+            .insert_permission_request(&ask("req-writer-ask", &threads[0]))
+            .unwrap();
+        store
+            .insert_permission_request(&ask("req-scout-ask", &threads[1]))
+            .unwrap();
+        let crew = bots(&mut session);
+        assert_eq!(find(&crew, "Writer")["unread"], json!(3));
+        // Cards: 3 on two threads; the ask's thread is one of them.
+        assert_eq!(find(&crew, "Writer")["unreadThreads"], json!(2));
+        assert_eq!(find(&crew, "Scout")["unread"], json!(1));
+        assert_eq!(find(&crew, "Scout")["unreadThreads"], json!(1));
+
+        let result = ok(
+            &mut session,
+            BOT_MARK_READ,
+            json!({ "botId": writer, "notificationIds": ["req-scout-ask"] }),
+        );
+        // Three cards plus Writer's own ask; Scout's ask is refused.
+        assert_eq!(result["updated"], json!(4));
+        assert_eq!(result["unread"], json!(1));
+        let crew = bots(&mut session);
+        assert_eq!(find(&crew, "Writer")["unread"], json!(0));
+        assert_eq!(find(&crew, "Writer")["unreadThreads"], json!(0));
+        assert_eq!(find(&crew, "Scout")["unread"], json!(1));
+        let inbox = ok(&mut session, INBOX_LIST, json!({}));
+        let read_ids = inbox["readIds"].as_array().unwrap();
+        assert!(read_ids.contains(&json!("req-writer-ask")));
+        assert!(!read_ids.contains(&json!("req-scout-ask")));
+        assert_eq!(inbox["threadBots"][&threads[0]], json!(writer));
+
+        let missing = err(&mut session, BOT_MARK_READ, json!({ "botId": "nobody" }));
+        assert!(missing.message.contains("no such bot"), "{:?}", missing);
+        let blank = err(
+            &mut session,
+            BOT_MARK_READ,
+            json!({ "botId": writer, "notificationIds": [" "] }),
+        );
+        assert_eq!(blank.code, INVALID_PARAMS);
     }
 }

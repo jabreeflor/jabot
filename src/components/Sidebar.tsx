@@ -26,7 +26,7 @@ import {
   SearchIcon,
   SidebarIcon,
 } from "./Icon";
-import type { MenuPosition } from "./ThreadContextMenu";
+import type { MenuPosition } from "./ContextMenu";
 import type { Bot, FolderWithThreads, Selection, ThreadSummary } from "./types";
 import { uiScale } from "./uiScale";
 
@@ -85,6 +85,11 @@ export function Sidebar({
   onReconnect,
   onNewChat,
   onThreadMenu,
+  onBotMenu,
+  unreadThreadIds,
+  unreadBotIds,
+  menuThreadId = null,
+  menuBotId = null,
   open = true,
   onToggle,
 }: {
@@ -123,7 +128,27 @@ export function Sidebar({
   onOpenSettings?: () => void;
   /** null = ask which folder; a folder id = start there. */
   onNewChat: (folderId: string | null) => void;
-  onThreadMenu: (thread: ThreadSummary, position: MenuPosition) => void;
+  onThreadMenu: (
+    thread: ThreadSummary,
+    position: MenuPosition,
+    /** The row the menu was raised from — carried through to whatever the
+        menu opens, so focus can go back to it (JAB-001). */
+    opener?: HTMLElement,
+  ) => void;
+  /** Open a bot's context menu (JAB-001). Absent: bot rows have no menu. */
+  onBotMenu?: (
+    bot: Bot,
+    position: MenuPosition,
+    /** The row the menu was raised from (JAB-001). */
+    opener?: HTMLElement,
+  ) => void;
+  /** Threads with unread bell rows — drawn with a dot (JAB-002). */
+  unreadThreadIds?: ReadonlySet<string>;
+  /** Bots with unread bell rows on any of their threads (JAB-007). */
+  unreadBotIds?: ReadonlySet<string>;
+  /** Whose menu is open, so that row stays highlighted under it. */
+  menuThreadId?: string | null;
+  menuBotId?: string | null;
   /** Whether the rail is showing its list. Default open: a closed sidebar
       on first launch would hide the only way to pick a conversation. */
   open?: boolean;
@@ -350,8 +375,11 @@ export function Sidebar({
               <BotStrip
                 bots={bots}
                 selection={selection}
+                unreadBotIds={unreadBotIds}
+                menuBotId={menuBotId}
                 onSelectBot={onSelectBot}
                 onAddBot={onAddBot}
+                onBotMenu={onBotMenu}
               />
             </div>
 
@@ -375,6 +403,8 @@ export function Sidebar({
                 folders={visibleFolders}
                 selection={selection}
                 leavingThreadIds={leavingThreadIds}
+                unreadThreadIds={unreadThreadIds}
+                menuThreadId={menuThreadId}
                 onSelectThread={onSelectThread}
                 onNewThread={onNewChat}
                 onFolderSettings={onFolderSettings}

@@ -221,6 +221,21 @@ impl Store {
         catalog::delete_bot(&self.conn, id)
     }
 
+    /// Pinned bot ids in slot order (JAB-006).
+    pub fn pinned_bot_ids(&self) -> Result<Vec<String>, StoreError> {
+        catalog::pinned_bot_ids(&self.conn)
+    }
+
+    /// Pin or unpin a bot — see [`catalog::set_bot_pinned`].
+    pub fn set_bot_pinned(&self, id: &str, pinned: bool) -> Result<Vec<String>, StoreError> {
+        catalog::set_bot_pinned(&self.conn, id, pinned)
+    }
+
+    /// Swap who sits in a pinned slot — see [`catalog::replace_pinned_bot`].
+    pub fn replace_pinned_bot(&self, id: &str, with_id: &str) -> Result<Vec<String>, StoreError> {
+        catalog::replace_pinned_bot(&self.conn, id, with_id)
+    }
+
     pub fn get_bot_draft(&self, id: &str) -> Result<Option<BotDraftRow>, StoreError> {
         draft::get_draft(&self.conn, id)
     }
@@ -867,6 +882,59 @@ impl Store {
         overlay::mark_inbox_read(&self.conn, thread_id)
     }
 
+    /// Rename a live thread — see [`overlay::rename_thread`].
+    pub fn rename_thread(&self, id: &str, title: &str) -> Result<ThreadRow, StoreError> {
+        overlay::rename_thread(&self.conn, id, title)
+    }
+
+    /// One thread's cards plus the notification ids that are provably its
+    /// own, atomically — see [`overlay::mark_thread_read`].
+    pub fn mark_thread_read(
+        &self,
+        thread_id: &str,
+        requested: &[&str],
+        open_asks: &[&str],
+    ) -> Result<usize, StoreError> {
+        overlay::mark_thread_read(&self.conn, thread_id, requested, open_asks)
+    }
+
+    /// Every card on every thread a bot owns, plus the notification ids that
+    /// provably belong to those threads — see [`overlay::mark_bot_read`].
+    pub fn mark_bot_read(
+        &self,
+        bot_id: &str,
+        requested: &[&str],
+        open_asks: &[&str],
+    ) -> Result<usize, StoreError> {
+        overlay::mark_bot_read(&self.conn, bot_id, requested, open_asks)
+    }
+
+    /// Every unread card, unpaged — see [`overlay::list_unread_inbox_events`].
+    pub fn list_unread_inbox_events(&self) -> Result<Vec<InboxEventRow>, StoreError> {
+        overlay::list_unread_inbox_events(&self.conn)
+    }
+
+    /// Thread id to owning bot id for every live bot thread.
+    pub fn thread_bot_owners(
+        &self,
+    ) -> Result<std::collections::HashMap<String, String>, StoreError> {
+        overlay::thread_bot_owners(&self.conn)
+    }
+
+    /// Distinct unread threads per bot — see [`overlay::unread_threads_by_bot`].
+    pub fn unread_threads_by_bot(
+        &self,
+    ) -> Result<std::collections::HashMap<String, std::collections::BTreeSet<String>>, StoreError>
+    {
+        overlay::unread_threads_by_bot(&self.conn)
+    }
+
+    /// The thread a notification id is about — see
+    /// [`overlay::notification_owner_thread`].
+    pub fn notification_owner_thread(&self, id: &str) -> Result<Option<String>, StoreError> {
+        overlay::notification_owner_thread(&self.conn, id)
+    }
+
     pub fn mark_all_inbox_read(&self) -> Result<usize, StoreError> {
         overlay::mark_all_inbox_read(&self.conn)
     }
@@ -1329,6 +1397,7 @@ pub(crate) fn map_bot(row: &Row<'_>) -> rusqlite::Result<BotRow> {
         created_at: row.get(10)?,
         updated_at: row.get(11)?,
         image: row.get(12)?,
+        pinned_order: row.get(13)?,
     })
 }
 
@@ -2307,5 +2376,359 @@ mod tests {
         assert!(unclean_marker(&path).exists());
         store.checkpoint().unwrap();
         assert!(!unclean_marker(&path).exists());
+    }
+
+    // ---- JAB-002/007 read scoping, JAB-006/008 pin races ----------------
+
+    fn writer_bot(store: &Store, name: &str) -> String {
+        store
+            .insert_bot(&NewBot {
+                name: name.into(),
+                color: "blue".into(),
+                instructions: String::new(),
+                tools_json: "[]".into(),
+                harness_id: "claude".into(),
+                ..NewBot::default()
+            })
+            .unwrap()
+            .id
+    }
+
+    fn ask_on(store: &Store, id: &str, thread: &str) {
+        store
+            .insert_permission_request(&NewPermissionRequest {
+                id: id.into(),
+                thread_id: thread.into(),
+                run_id: None,
+                kind: Some("execute".into()),
+                title: "Run a command".into(),
+                subject_json: "{}".into(),
+                options_json: "[]".into(),
+                ask: "permission".into(),
+                method: None,
+            })
+            .unwrap();
+    }
+
+    fn pr_on(store: &Store, id: &str, thread: &str, number: i64) {
+        store
+            .conn
+            .execute(
+                "INSERT INTO thread_prs (id, thread_id, repo, number, url, created_at, updated_at)
+                 VALUES (?1, ?2, 'j/jabot', ?3, 'https://example.test/pr', ?4, ?4)",
+                rusqlite::params![id, thread, number, now_utc()],
+            )
+            .unwrap();
+    }
+
+    fn read_at(store: &Store, event: &str) -> Option<String> {
+        store
+            .conn
+            .query_row(
+                "SELECT read_at FROM inbox_events WHERE id = ?1",
+                [event],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    /// JAB-002: a grouped PR row carries card ids from two threads. Marking
+    /// one thread read must clear only the ids that thread provably owns —
+    /// another thread's card, another thread's ask, and an id nobody minted
+    /// are all left exactly as they were.
+    #[test]
+    fn thread_read_clears_only_the_ids_that_thread_owns() {
+        let (store, _dir) = open_store();
+        for thread in ["t-a", "t-b"] {
+            store.insert_thread(&sample_thread(thread)).unwrap();
+        }
+        let mine = store
+            .insert_inbox_event("t-a", None, "pr", "PR #1", "checks failed", None)
+            .unwrap();
+        let theirs = store
+            .insert_inbox_event("t-b", None, "pr", "PR #1", "checks failed", None)
+            .unwrap();
+        pr_on(&store, "pr-a", "t-a", 1);
+        pr_on(&store, "pr-b", "t-b", 2);
+        ask_on(&store, "req-b", "t-b");
+
+        let updated = store
+            .mark_thread_read(
+                "t-a",
+                &[
+                    &mine.id, &theirs.id, "pr:pr-a", "pr:pr-b", "req-b", "made-up",
+                ],
+                &[],
+            )
+            .unwrap();
+        // t-a's card (by the thread sweep) and t-a's PR marker. Nothing else.
+        assert_eq!(updated, 2);
+        assert!(read_at(&store, &mine.id).is_some());
+        assert!(read_at(&store, &theirs.id).is_none(), "t-b's card cleared");
+        let reads = store.list_notification_reads().unwrap();
+        assert_eq!(reads, vec!["pr:pr-a".to_string()]);
+        assert_eq!(store.count_unread_inbox(Some("t-b")).unwrap(), 1);
+        assert_eq!(
+            store.notification_owner_thread("req-b").unwrap().as_deref(),
+            Some("t-b")
+        );
+    }
+
+    /// JAB-007: the same rule, keyed on the bot. Another bot's card and ask
+    /// survive a sweep; this bot's open asks (handed over pre-proved by the
+    /// session) and schedule fires are cleared with its cards.
+    #[test]
+    fn bot_read_clears_only_the_ids_that_bot_owns() {
+        let (store, _dir) = open_store();
+        let other = writer_bot(&store, "Scout");
+        store.insert_thread(&sample_thread("t-mine")).unwrap();
+        store
+            .insert_thread(&NewThread {
+                bot_id: Some(other.clone()),
+                ..sample_thread("t-other")
+            })
+            .unwrap();
+        let mine = store
+            .insert_inbox_event("t-mine", None, "done", "Done", "", None)
+            .unwrap();
+        let theirs = store
+            .insert_inbox_event("t-other", None, "done", "Done", "", None)
+            .unwrap();
+        ask_on(&store, "req-other", "t-other");
+
+        let updated = store
+            .mark_bot_read(
+                "bot-recruiter",
+                &[&theirs.id, "req-other", "made-up"],
+                &["req-mine"],
+            )
+            .unwrap();
+        assert_eq!(updated, 2, "own card + own open ask");
+        assert!(read_at(&store, &mine.id).is_some());
+        assert!(read_at(&store, &theirs.id).is_none());
+        assert_eq!(
+            store.list_notification_reads().unwrap(),
+            vec!["req-mine".to_string()]
+        );
+    }
+
+    /// A live ask may exist only in memory, so SQLite cannot prove its owner;
+    /// the session hands it over pre-proved in `open_asks`. When the renderer
+    /// *also* names it, the failed owner check must not make the pre-proved
+    /// pass skip it — for a thread and for a bot.
+    #[test]
+    fn a_live_only_ask_named_twice_is_still_marked_read() {
+        let (store, _dir) = open_store();
+        store.insert_thread(&sample_thread("t-a")).unwrap();
+        assert_eq!(store.notification_owner_thread("req-live").unwrap(), None);
+
+        let updated = store
+            .mark_thread_read("t-a", &["req-live"], &["req-live"])
+            .unwrap();
+        assert_eq!(updated, 1);
+        assert_eq!(
+            store.list_notification_reads().unwrap(),
+            vec!["req-live".to_string()]
+        );
+
+        let updated = store
+            .mark_bot_read("bot-recruiter", &["req-live-2"], &["req-live-2"])
+            .unwrap();
+        assert_eq!(updated, 1);
+        assert!(store
+            .list_notification_reads()
+            .unwrap()
+            .contains(&"req-live-2".to_string()));
+    }
+
+    fn schedule_for(store: &Store, bot_id: &str) -> String {
+        store
+            .insert_schedule(&NewSchedule {
+                bot_id: bot_id.into(),
+                title: "Morning triage".into(),
+                cron: "0 9 * * *".into(),
+                prompt: "Triage.".into(),
+                enabled: true,
+                catch_up: "skip".into(),
+                next_run_at: None,
+            })
+            .unwrap()
+            .id
+    }
+
+    fn fire_of(store: &Store, schedule_id: &str) -> String {
+        store
+            .claim_fire(
+                &NewScheduleFire {
+                    schedule_id: schedule_id.into(),
+                    due_at: "2026-11-29T09:00:00Z".into(),
+                    state: "dispatched".into(),
+                    caught_up: false,
+                    skipped_count: 0,
+                    detail: None,
+                },
+                None,
+            )
+            .unwrap()
+            .unwrap()
+            .id
+    }
+
+    /// `bot/markRead` may fall back to the schedule's bot only for a fire
+    /// that really exists on that schedule. An invented fire id on the bot's
+    /// own schedule persists no read marker.
+    #[test]
+    fn bot_read_refuses_a_schedule_fire_that_does_not_exist() {
+        let (store, _dir) = open_store();
+        let schedule = schedule_for(&store, "bot-recruiter");
+        let real = format!("schedule:{schedule}:{}", fire_of(&store, &schedule));
+        let invented = format!("schedule:{schedule}:no-such-fire");
+
+        let updated = store
+            .mark_bot_read("bot-recruiter", &[&invented, &real], &[])
+            .unwrap();
+        assert_eq!(updated, 1, "only the fire that exists");
+        assert_eq!(store.list_notification_reads().unwrap(), vec![real]);
+    }
+
+    /// A fire that has landed on a thread is that thread's: when the thread
+    /// belongs to another bot, the schedule's bot cannot clear it.
+    #[test]
+    fn bot_read_never_overrides_a_fire_s_thread_owner() {
+        let (store, _dir) = open_store();
+        let other = writer_bot(&store, "Scout");
+        store
+            .insert_thread(&NewThread {
+                bot_id: Some(other.clone()),
+                ..sample_thread("t-other")
+            })
+            .unwrap();
+        let schedule = schedule_for(&store, "bot-recruiter");
+        let fire = fire_of(&store, &schedule);
+        store.set_fire_target(&fire, Some("t-other"), None).unwrap();
+        let id = format!("schedule:{schedule}:{fire}");
+
+        let updated = store.mark_bot_read("bot-recruiter", &[&id], &[]).unwrap();
+        assert_eq!(updated, 0, "the fire's thread is Scout's");
+        assert!(store.list_notification_reads().unwrap().is_empty());
+
+        // Its real owner can.
+        assert_eq!(store.mark_bot_read(&other, &[&id], &[]).unwrap(), 1);
+        assert_eq!(store.list_notification_reads().unwrap(), vec![id]);
+    }
+
+    /// JAB-002: `inbox/list` pages history at 100 rows, but an unread card
+    /// older than the page is still a debt and is always returned.
+    #[test]
+    fn unread_cards_are_listed_whatever_page_they_fall_off() {
+        let (store, _dir) = open_store();
+        for thread in ["t-old", "t-busy"] {
+            store.insert_thread(&sample_thread(thread)).unwrap();
+        }
+        let old = store
+            .insert_inbox_event("t-old", None, "done", "Old finished", "", None)
+            .unwrap();
+        for n in 0..105 {
+            let event = store
+                .insert_inbox_event("t-busy", None, "done", &format!("Busy {n}"), "", None)
+                .unwrap();
+            store.mark_inbox_event_read(&event.id).unwrap();
+        }
+        let page = store.list_inbox_events(100, false).unwrap();
+        assert!(page.iter().all(|row| row.id != old.id), "fell off the page");
+        let unread = store.list_unread_inbox_events().unwrap();
+        assert_eq!(
+            unread.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            vec![old.id.as_str()]
+        );
+    }
+
+    /// JAB-007's `(N)` counts threads: two unread cards on one thread are
+    /// one thread, while the card count (the blob's dot) still says two.
+    #[test]
+    fn unread_threads_per_bot_count_threads_not_cards() {
+        let (store, _dir) = open_store();
+        store.insert_thread(&sample_thread("t-twice")).unwrap();
+        store.set_thread_state("t-twice", "folded").unwrap();
+        store
+            .resurface_thread("t-twice", "folded", "done", "done", "Done", "", None, None)
+            .unwrap();
+        store
+            .insert_inbox_event("t-twice", None, "pr", "PR", "", None)
+            .unwrap();
+        assert_eq!(
+            store.count_unread_inbox_by_bot().unwrap()["bot-recruiter"],
+            2
+        );
+        let threads = store.unread_threads_by_bot().unwrap();
+        assert_eq!(threads["bot-recruiter"].len(), 1);
+        assert_eq!(
+            store.thread_bot_owners().unwrap()["t-twice"],
+            "bot-recruiter"
+        );
+    }
+
+    /// A second connection holding the write lock while this one pins.
+    ///
+    /// The competitor writes and then commits on another thread after a beat,
+    /// so the call under test starts while the lock is held and the
+    /// competitor's write is not yet visible. Before JAB-006's fix the pin
+    /// read its precondition outside the transaction and acted on that stale
+    /// read; now it waits for the lock and reads what it will write over.
+    fn while_locked(path: &Path, write: &str, args: &[&str]) -> std::thread::JoinHandle<()> {
+        let other = Connection::open(path).unwrap();
+        other
+            .busy_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        other
+            .execute(write, rusqlite::params_from_iter(args.iter()))
+            .unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            other.execute_batch("COMMIT").unwrap();
+        })
+    }
+
+    /// JAB-006: another connection pins the same bot between "is it pinned?"
+    /// and the write. The pin must keep the slot that bot now has — not
+    /// append it a second time and leave slot 0 empty.
+    #[test]
+    fn a_pin_racing_another_writer_keeps_the_slots_contiguous() {
+        let (store, dir) = open_store();
+        let writer = writer_bot(&store, "Writer");
+        let racing = while_locked(
+            &dir.path().join("jabot.sqlite"),
+            "UPDATE bots SET pinned_order = 0 WHERE id = ?1",
+            &[&writer],
+        );
+        let order = store.set_bot_pinned(&writer, true).unwrap();
+        racing.join().unwrap();
+        assert_eq!(order, vec![writer.clone()]);
+        assert_eq!(
+            store.get_bot(&writer).unwrap().unwrap().pinned_order,
+            Some(0)
+        );
+        assert_eq!(store.pinned_bot_ids().unwrap(), vec![writer]);
+    }
+
+    /// JAB-008: the replacement is pinned by another connection mid-call.
+    /// Read under the lock, it is seen as pinned, so the two trade places and
+    /// the answer — read inside the same transaction — says so.
+    #[test]
+    fn a_replace_racing_another_writer_swaps_the_slots_it_reads() {
+        let (store, dir) = open_store();
+        let writer = writer_bot(&store, "Writer");
+        let scout = writer_bot(&store, "Scout");
+        store.set_bot_pinned(&writer, true).unwrap();
+        let racing = while_locked(
+            &dir.path().join("jabot.sqlite"),
+            "UPDATE bots SET pinned_order = 1 WHERE id = ?1",
+            &[&scout],
+        );
+        let order = store.replace_pinned_bot(&writer, &scout).unwrap();
+        racing.join().unwrap();
+        assert_eq!(order, vec![scout.clone(), writer.clone()]);
+        assert_eq!(store.pinned_bot_ids().unwrap(), order);
     }
 }

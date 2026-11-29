@@ -17,13 +17,16 @@ import {
   BOARD_DELETE,
   BOARD_LIST,
   BOARD_UPDATE,
+  BOT_MARK_READ,
   CREW_CREATE,
   CREW_DRAFTS,
   CREW_DRAFT_DISMISS,
   CREW_DRAFT_GET,
   CREW_DRAFT_SAVE,
   CREW_LIST,
+  CREW_PIN,
   CREW_REMOVE,
+  CREW_REPLACE_PIN,
   CREW_THREAD,
   CREW_UPDATE,
   FOLDER_FORGET,
@@ -74,7 +77,9 @@ import {
   THREAD_BRANCH,
   THREAD_DELETE,
   THREAD_FOLD,
+  THREAD_MARK_READ,
   THREAD_OPEN,
+  THREAD_RENAME,
   THREAD_REOPEN,
   THREAD_SET_MODEL,
   THREAD_GIT_COMMIT,
@@ -118,6 +123,10 @@ import {
   type CrewDraftsResult,
   type CrewListResult,
   type CrewRefParams,
+  type CrewPinParams,
+  type CrewPinResult,
+  type CrewReplacePinParams,
+  type BotMarkReadParams,
   type CrewRemoveResult,
   type CrewUpdateParams,
   type FolderForgetResult,
@@ -178,6 +187,8 @@ import {
   type ThreadFoldParams,
   type ThreadOpenParams,
   type ThreadRefParams,
+  type ThreadRenameParams,
+  type ThreadMarkReadParams,
   type ThreadSetModelParams,
   type ThreadSetModelResult,
   type ThreadGitCommitParams,
@@ -386,6 +397,18 @@ export class HostClient {
     return this.request<ThreadStateResult>(THREAD_DELETE, params);
   }
 
+  /** New title for a live thread (JAB-003). Answers the thread's state. */
+  async renameThread(params: ThreadRenameParams): Promise<ThreadStateResult> {
+    return this.request<ThreadStateResult>(THREAD_RENAME, params);
+  }
+
+  /** Clear one thread's unread cards and named bell rows (JAB-002). */
+  async markThreadRead(
+    params: ThreadMarkReadParams,
+  ): Promise<InboxMarkReadResult> {
+    return this.request<InboxMarkReadResult>(THREAD_MARK_READ, params);
+  }
+
   async threadState(params: ThreadRefParams): Promise<ThreadStateResult> {
     return this.request<ThreadStateResult>(THREAD_STATE, params);
   }
@@ -532,6 +555,21 @@ export class HostClient {
   /** Save the editor. An omitted field is left alone. */
   async updateBot(params: CrewUpdateParams): Promise<BotView> {
     return this.request<BotView>(CREW_UPDATE, params);
+  }
+
+  /** Pin a bot under Chief, or unpin it (JAB-006). Chief is refused. */
+  async pinBot(params: CrewPinParams): Promise<CrewPinResult> {
+    return this.request<CrewPinResult>(CREW_PIN, params);
+  }
+
+  /** Swap which bot sits in a pinned slot (JAB-008). Only the slot moves. */
+  async replacePinnedBot(params: CrewReplacePinParams): Promise<CrewPinResult> {
+    return this.request<CrewPinResult>(CREW_REPLACE_PIN, params);
+  }
+
+  /** Clear every unread card on every thread this bot owns (JAB-007). */
+  async markBotRead(params: BotMarkReadParams): Promise<InboxMarkReadResult> {
+    return this.request<InboxMarkReadResult>(BOT_MARK_READ, params);
   }
 
   /** Remove a bot. Throws `CHIEF_REQUIRED` for Chief; every other bot goes,

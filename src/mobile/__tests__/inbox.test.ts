@@ -3,6 +3,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  eventTitle,
   projectInbox,
   withAsk,
   withoutAsk,
@@ -289,5 +290,77 @@ describe("the Inbox as the phone sees it", () => {
     });
     expect(multi.interaction?.options).toBeUndefined();
     expect(multi.interaction?.stale).toBe(true);
+  });
+});
+
+describe("a card's title after its thread is renamed (JAB-003)", () => {
+  it("re-derives a resurface card from the thread's current name", () => {
+    const renamed = event({
+      threadTitle: "New",
+      title: "Old finished",
+      payload: { reason: "done" },
+    });
+    expect(eventTitle(renamed)).toBe("New finished");
+    expect(
+      eventTitle({ ...renamed, kind: "failed", payload: { reason: "failed" } }),
+    ).toBe("New failed");
+    expect(
+      eventTitle({ ...renamed, kind: "stuck", payload: { reason: "stuck" } }),
+    ).toBe("New has gone quiet");
+    expect(
+      eventTitle({
+        ...renamed,
+        kind: "needs_you",
+        payload: { reason: "needs_you" },
+      }),
+    ).toBe("New needs a call");
+    // And the projection the bell is drawn from uses it.
+    const inbox = projectInbox(list({ events: [renamed] }));
+    expect(inbox.done[0].title).toBe("New finished");
+  });
+
+  it("keeps titles that are not about the thread's name", () => {
+    // A scheduled run is named after its schedule.
+    expect(
+      eventTitle(
+        event({
+          threadTitle: "New",
+          title: "Morning triage finished",
+          payload: { reason: "done", source: "schedule" },
+        }),
+      ),
+    ).toBe("Morning triage finished");
+    // A pull request card after the pull request.
+    expect(
+      eventTitle(
+        event({
+          kind: "pr",
+          threadTitle: "New",
+          title: "PR #7 checks failed",
+          payload: { reason: "done" },
+        }),
+      ),
+    ).toBe("PR #7 checks failed");
+    // An away-log entry after what was allowed; no reason, no re-derive.
+    expect(
+      eventTitle(
+        event({
+          kind: "judgment_call",
+          threadTitle: "New",
+          title: "Allowed a read",
+          payload: { auto: true },
+        }),
+      ),
+    ).toBe("Allowed a read");
+    // A card with no current thread title keeps what it was written with.
+    expect(
+      eventTitle(
+        event({
+          threadTitle: "",
+          title: "Old finished",
+          payload: { reason: "done" },
+        }),
+      ),
+    ).toBe("Old finished");
   });
 });
