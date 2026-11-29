@@ -1,25 +1,658 @@
-.settings-harness {
+/* Settings (JAB-010): titled groups of aligned rows.
+ *
+ * Every group is a card; every row is "label + one sentence" on the left and
+ * the control on the right, collapsing to one column when the pane is
+ * narrow. Secondary copy is --dim, which clears WCAG AA on both the graphite
+ * card (#232325, 5.5:1) and the light theme’s white card (#fff, 6.6:1).
+ * --faint is not used for text here: on the light paper it is 4.4:1.
+ */
+
+.settings-page {
+  --settings-card: var(--raise2);
+  --settings-rule: var(--edge);
+  max-width: 760px;
+  container-type: inline-size;
+}
+
+[data-theme="light"] .settings-page {
+  --settings-card: var(--raise);
+}
+
+.settings-page .page-top {
+  padding-top: 22px;
+}
+
+.settings-page .page-top h1 {
+  font-size: 26px;
+  letter-spacing: -0.01em;
+}
+
+.settings-page .page-top p {
+  font-size: var(--fs-ui);
+  margin-top: 6px;
+}
+
+/* Tabs plus the save state, on one line so "Saved." sits where the eye
+   already is rather than at the bottom of a long page. */
+.settings-tabs {
   display: flex;
-  gap: 12px;
-  align-items: flex-start;
-  padding: 12px 0;
+  align-items: center;
+  gap: var(--sp-4);
+  flex-wrap: wrap;
+  margin-top: var(--sp-4);
+  padding-bottom: var(--sp-4);
+  border-bottom: 1px solid var(--settings-rule);
+}
+
+.settings-status {
+  margin-left: auto;
+  color: var(--dim);
+  font-size: var(--fs-meta);
+}
+
+.settings-status.ok {
+  color: var(--ok-bright);
+}
+
+.settings-error {
+  margin-top: var(--sp-4);
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--ink);
+  font-size: var(--fs-body);
+}
+
+.settings-panel {
+  padding-bottom: 40px;
+}
+
+/* ── Groups and rows ─────────────────────────────────────────────────── */
+
+.settings-group {
+  margin-top: 30px;
+}
+
+.settings-group-head {
+  margin: 0 2px 12px;
+}
+
+.settings-group-head h2 {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  color: var(--ink);
+}
+
+.settings-group-head p {
+  margin-top: 4px;
+  max-width: 62ch;
+  color: var(--dim);
+  font-size: var(--fs-body);
+  line-height: 1.55;
+}
+
+.settings-card {
+  background: var(--settings-card);
+  border: 1px solid var(--settings-rule);
+  border-radius: var(--r-xl);
+  overflow: hidden;
+}
+
+.settings-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px 28px;
+  padding: 18px 20px;
+}
+
+.settings-row + .settings-row,
+.settings-card > * + .remote-row,
+.settings-row + .remote-row {
+  border-top: 1px solid var(--settings-rule);
+}
+
+.settings-row.stack {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+
+.settings-row-label {
+  font-size: var(--fs-title);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.settings-row-desc {
+  margin-top: 4px;
+  max-width: 58ch;
+  color: var(--dim);
+  font-size: var(--fs-body);
+  line-height: 1.55;
+}
+
+.settings-row-desc code,
+.remote-footnote code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  background: var(--raise);
+  border: 1px solid var(--settings-rule);
+  border-radius: 5px;
+  padding: 1px 5px;
+}
+
+.settings-row-control {
+  min-width: 0;
+}
+
+.settings-row-control .setting-row {
+  justify-content: flex-end;
+}
+
+.settings-row.stack .settings-row-control .setting-row {
+  justify-content: flex-start;
+}
+
+/* ── Choice tiles: a radio with its consequence and a preview ──────── */
+
+.choice-grid {
+  display: grid;
+  gap: 10px;
+}
+
+.choice-grid.two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.choice-grid.three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.choice-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 14px 13px;
+  border: 1px solid var(--edge-strong);
+  border-radius: var(--r-lg);
+  background: var(--chat);
+  color: var(--ink);
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    background 0.15s;
+}
+
+.choice-tile:hover {
+  border-color: var(--dim);
+}
+
+.choice-tile[data-checked] {
+  border-color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+
+/* The native radio stays for keyboard and screen readers; the tile is
+   the visible control. Focus is drawn on the tile. */
+.choice-tile input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
   cursor: pointer;
 }
-.settings-harness small {
-  display: block;
+
+.choice-tile:has(input:focus-visible) {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.choice-tile:has(input:disabled) {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.choice-tile-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.choice-tile-label {
+  font-size: var(--fs-ui);
+  font-weight: 600;
+}
+
+.choice-tile small {
   color: var(--dim);
-  margin-top: 4px;
+  font-size: var(--fs-meta);
+  line-height: 1.45;
 }
-.settings-harness-caps {
-  max-width: 42em;
+
+/* Theme previews: a ground and a raised bar in each palette. */
+.theme-swatch {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 5px;
+  height: 46px;
+  padding: 8px;
+  border-radius: 9px;
+  border: 1px solid var(--edge-strong);
 }
-.settings-harness b {
+
+.theme-swatch span {
+  display: block;
+  height: 7px;
+  border-radius: 4px;
+}
+
+.theme-swatch span:first-child {
+  width: 62%;
+}
+
+.theme-swatch span:last-child {
+  width: 38%;
+}
+
+.theme-swatch[data-swatch="dark"] {
+  background: #151516;
+}
+
+.theme-swatch[data-swatch="dark"] span {
+  background: #3a3a3e;
+}
+
+.theme-swatch[data-swatch="light"] {
+  background: #efeeec;
+}
+
+.theme-swatch[data-swatch="light"] span {
+  background: #c9c8c4;
+}
+
+.theme-swatch[data-swatch="system"] {
+  background: linear-gradient(135deg, #151516 0 50%, #efeeec 50% 100%);
+}
+
+.theme-swatch[data-swatch="system"] span {
+  background: #8e8e93;
+}
+
+.greeting-preview {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 46px;
+  padding: 0 4px;
+  font-family: var(--font-serif);
+  font-size: 17px;
+  color: var(--ink);
+}
+
+.greeting-preview-spark {
+  color: var(--h-claude);
+  font-family: var(--font-ui);
+}
+
+/* ── Badges and switches ─────────────────────────────────────────────── */
+
+.settings-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--edge-strong);
+  color: var(--dim);
+  font-size: var(--fs-caps);
+  font-weight: 550;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.settings-badge.ok,
+.settings-badge[data-state="running"] {
+  color: var(--ok-bright);
+  border-color: color-mix(in srgb, var(--ok) 45%, transparent);
+  background: color-mix(in srgb, var(--ok) 10%, transparent);
+}
+
+.settings-badge.warn,
+.settings-badge[data-state="unavailable"] {
+  color: var(--warn-ink);
+  border-color: color-mix(in srgb, var(--amber) 45%, transparent);
+  background: color-mix(in srgb, var(--amber) 10%, transparent);
+}
+
+.switch {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  width: 40px;
+  height: 24px;
+  cursor: pointer;
+}
+
+.switch input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+  z-index: 1;
+}
+
+.switch-track {
+  width: 100%;
+  height: 100%;
+  border-radius: var(--r-pill);
+  background: var(--edge-strong);
+  transition: background 0.18s var(--ease-flap);
+}
+
+.switch-track::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  transition: transform 0.18s var(--ease-flap);
+}
+
+.switch input:checked + .switch-track {
+  background: var(--ok);
+}
+
+[data-theme="light"] .switch input:checked + .switch-track {
+  background: #2a7a3d;
+}
+
+.switch input:checked + .switch-track::after {
+  transform: translateX(16px);
+}
+
+.switch input:focus-visible + .switch-track {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.switch input:disabled {
+  cursor: default;
+}
+
+.switch input:disabled + .switch-track {
+  opacity: 0.55;
+}
+
+/* ── Harnesses & defaults ────────────────────────────────────────────── */
+
+.harness-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.harness-setting {
+  background: var(--settings-card);
+  border: 1px solid var(--settings-rule);
+  border-radius: var(--r-xl);
+  padding: 16px 18px;
+}
+
+.harness-setting[data-enabled="false"] {
+  background: transparent;
+}
+
+.harness-setting-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.harness-setting-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.harness-setting-mark .hmark,
+.harness-setting-mark svg {
+  width: 19px;
+  height: 19px;
+}
+
+.harness-setting-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.harness-setting-name {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.harness-setting-name h3 {
+  font-size: var(--fs-title);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.harness-setting-title p {
+  margin-top: 3px;
+  color: var(--dim);
+  font-size: var(--fs-body);
+  line-height: 1.5;
+}
+
+.harness-setting-title .harness-setting-notes {
+  margin-top: 6px;
+  font-size: var(--fs-meta);
+  max-width: 64ch;
+}
+
+.harness-setting .switch {
+  margin-top: 6px;
+}
+
+.harness-defaults {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px 14px;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--settings-rule);
+}
+
+.harness-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.harness-field-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--ink);
+  font-size: var(--fs-meta);
+  font-weight: 600;
+}
+
+.harness-field .mselect-trigger {
+  background: var(--chat);
+  padding: 9px 12px;
+  font-size: var(--fs-body);
+}
+
+.harness-field .mselect-trigger span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.harness-field .mselect-list {
+  min-width: 220px;
+}
+
+.harness-field-note {
+  color: var(--dim);
+  font-size: var(--fs-meta);
+  line-height: 1.45;
+}
+
+.harness-field-note.warn {
+  color: var(--warn-ink);
+}
+
+.harness-defaults-none {
+  margin: 12px 0 0 50px;
+  color: var(--dim);
+  font-size: var(--fs-meta);
+}
+
+/* ── Devices & remote ────────────────────────────────────────────────── */
+
+.remote-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 15px 20px;
+}
+
+.remote-row-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: var(--raise);
+  color: var(--dim);
+}
+
+.remote-row-icon svg {
+  width: 17px;
+  height: 17px;
+}
+
+.remote-row-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.remote-row-text h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.remote-row-state {
+  color: var(--dim);
+  font-size: var(--fs-caps);
   font-weight: 500;
 }
-.settings-harness input {
+
+.remote-row-text p {
+  margin-top: 2px;
+  color: var(--dim);
+  font-size: var(--fs-meta);
+  overflow-wrap: anywhere;
+}
+
+.btn.subtle {
+  background: transparent;
+  border: 1px solid var(--edge-strong);
+  padding: 6px 12px;
+  font-size: var(--fs-meta);
+}
+
+.remote-empty,
+.remote-footnote {
+  padding: 14px 20px;
+  border-top: 1px solid var(--settings-rule);
+  color: var(--dim);
+  font-size: var(--fs-meta);
+  line-height: 1.55;
+}
+
+/* Online/offline dot, shared with New Chat's host picker. */
+.host-dot {
+  display: inline-block;
   flex: none;
-  width: 16px;
-  height: 16px;
-  margin: 2px 0 0;
-  accent-color: var(--ink);
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--dim);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dim) 22%, transparent);
+}
+
+.host-dot[data-online="true"] {
+  background: var(--ok);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent);
+}
+
+/* ── Narrow: one column ──────────────────────────────────────────────── */
+
+@container (max-width: 620px) {
+  .settings-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .settings-row-control .setting-row {
+    justify-content: flex-start;
+  }
+
+  .choice-grid.three {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .harness-defaults {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .harness-defaults-none {
+    margin-left: 0;
+  }
+}
+
+@container (max-width: 460px) {
+  .choice-grid.two {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* A pill button on a card: --raise is the card colour itself in light, so
+   give it the page ground and a hairline to sit on. */
+.settings-card .btn,
+.host-confirm .btn:not(.primary) {
+  background: var(--chat);
+  border: 1px solid var(--edge-strong);
+}
+
+.settings-card .btn:hover:not(:disabled),
+.host-confirm .btn:not(.primary):hover:not(:disabled) {
+  background: var(--raise-hover);
 }

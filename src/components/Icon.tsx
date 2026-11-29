@@ -466,3 +466,22 @@ export function ArrowLeftIcon({ className }: IconProps) {
     </Stroke>
   );
 }
+
+/** Permission mode: a shield. YOLO wears it in amber. */
+export function ShieldIcon({ className }: IconProps) {
+  return (
+    <Stroke className={className} width={1.9}>
+      <path d="M12 2.8 4.5 5.6v5.6c0 4.7 3.1 8.6 7.5 10 4.4-1.4 7.5-5.3 7.5-10V5.6z" />
+    </Stroke>
+  );
+}
+
+/** Effort: a small gauge. */
+export function GaugeIcon({ className }: IconProps) {
+  return (
+    <Stroke className={className} width={1.9}>
+      <path d="M4 17a8 8 0 1 1 16 0" />
+      <path d="m12 17 4-5" />
+    </Stroke>
+  );
+}

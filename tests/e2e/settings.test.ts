@@ -13,7 +13,7 @@
  *
  * Real `jabot-hostd`, real SQLite, the production `HostClient`.
  */
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -21,6 +21,11 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { HostClient } from "../../src/host/client";
 import { HostRpcError } from "../../src/host/client";
+import {
+  nextHarnessDefaults,
+  saveHarnessDefaults,
+} from "../../src/components/sessionControls";
+import { harnessCard } from "../../src/views/crew";
 import { HostdProcess } from "../support/hostd";
 
 const running: HostdProcess[] = [];
@@ -53,6 +58,13 @@ describe("settings over the host protocol", () => {
     expect(settings.harnessDefaults).toEqual({});
     expect((await client.targets()).targets).toContainEqual(
       expect.objectContaining({ id: "local", label: "This Mac", online: true }),
+    );
+    // `all` is Settings' opt-in list: This Mac still leads, and the answer
+    // says whether a tailnet was found at all (JAB-023).
+    const everyPeer = await client.targets({ all: true });
+    expect(everyPeer.targets[0]).toMatchObject({ id: "local", local: true });
+    expect(["checking", "running", "unavailable"]).toContain(
+      everyPeer.tailscale,
     );
     expect(settings.idleTimeoutMs).toBe(600_000);
     expect(settings.defaultFoldPolicy).toBe("default");
@@ -101,6 +113,123 @@ describe("settings over the host protocol", () => {
     ).rejects.toThrow(/opted-in/);
     expect(after.idleTimeoutMs).toBe(90_000);
     expect(after.defaultFoldPolicy).toBe("wait_for_inbox");
+  });
+
+  /**
+   * Codex review on #321: a custom harness with a saved default, then its
+   * catalog file removed. The host refuses a map naming it (`Unknown
+   * harness`), so Settings reconciles against the catalog it just loaded and
+   * an edit to Codex goes through.
+   */
+  it("keeps saving other defaults after a custom harness is removed", async () => {
+    const dataDir = mkdtempSync(path.join(tmpdir(), "jabot-hostd-custom-"));
+    const custom = path.join(dataDir, "custom_harnesses");
+    mkdirSync(custom, { recursive: true });
+    const file = path.join(custom, "my-engine.json");
+    writeFileSync(
+      file,
+      JSON.stringify({
+        id: "my-engine",
+        label: "My Engine",
+        command: "my-engine-acp",
+        supportsModels: true,
+      }),
+    );
+    const { client } = await connected(dataDir);
+    const catalog = async () =>
+      (await client.listHarnesses()).harnesses.map(harnessCard);
+
+    const saved = await client.saveSettings({
+      harnessDefaults: nextHarnessDefaults(
+        undefined,
+        await catalog(),
+        "my-engine",
+        { model: "my-model" },
+      ),
+    });
+    expect(saved.harnessDefaults).toEqual({
+      "my-engine": { model: "my-model" },
+    });
+
+    rmSync(file);
+    const stale = { ...saved.harnessDefaults, codex: { effort: "high" } };
+    await expect(
+      client.saveSettings({ harnessDefaults: stale }),
+    ).rejects.toThrow(/Unknown harness my-engine/);
+
+    const after = await client.saveSettings({
+      harnessDefaults: nextHarnessDefaults(
+        saved.harnessDefaults,
+        await catalog(),
+        "codex",
+        { effort: "high" },
+      ),
+    });
+    expect(after.harnessDefaults).toEqual({ codex: { effort: "high" } });
+  });
+
+  /**
+   * Codex review on #321, the follow-up: the custom harness is deleted while
+   * Settings is already open, so the catalog the pane reconciles against is
+   * the stale one that still lists it. No pre-fetch: the first save goes out
+   * naming the gone harness, the host refuses it, and the pane's save path
+   * re-reads `harness/list` and retries once against the fresh answer.
+   */
+  it("saves a Codex edit against a stale catalog after the custom harness file is deleted", async () => {
+    const dataDir = mkdtempSync(path.join(tmpdir(), "jabot-hostd-custom-"));
+    const custom = path.join(dataDir, "custom_harnesses");
+    mkdirSync(custom, { recursive: true });
+    const file = path.join(custom, "my-engine.json");
+    writeFileSync(
+      file,
+      JSON.stringify({
+        id: "my-engine",
+        label: "My Engine",
+        command: "my-engine-acp",
+        supportsModels: true,
+      }),
+    );
+    const { client } = await connected(dataDir);
+    const catalog = async () =>
+      (await client.listHarnesses()).harnesses.map(harnessCard);
+
+    // What Settings drew when it opened.
+    const displayed = await catalog();
+    expect(displayed.some((card) => card.id === "my-engine")).toBe(true);
+    const saved = await client.saveSettings({
+      harnessDefaults: nextHarnessDefaults(undefined, displayed, "my-engine", {
+        model: "my-model",
+      }),
+    });
+
+    rmSync(file);
+
+    let refreshed = 0;
+    const attempts: unknown[] = [];
+    const after = await saveHarnessDefaults({
+      current: saved.harnessDefaults,
+      harnesses: displayed,
+      harnessId: "codex",
+      patch: { effort: "high" },
+      save: async (params) => {
+        attempts.push(params.harnessDefaults);
+        return client.saveSettings(params);
+      },
+      refresh: async () => {
+        refreshed += 1;
+        return catalog();
+      },
+    });
+
+    expect(refreshed).toBe(1);
+    expect(attempts).toEqual([
+      { "my-engine": { model: "my-model" }, codex: { effort: "high" } },
+      { codex: { effort: "high" } },
+    ]);
+    expect(after.harnessDefaults).toEqual({ codex: { effort: "high" } });
+    expect((await client.settings()).harnessDefaults).toEqual({
+      codex: { effort: "high" },
+    });
   });
 
   /**

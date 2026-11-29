@@ -1,18 +1,17 @@
-import { useState } from "react";
+//! New Chat's workspace entry point: Open folder (JAB-024).
+//!
+//! The GitHub repository button, its loaded-repository list and "Load more
+//! repositories" are gone. They cloned into a folder as a side effect of
+//! starting a chat, which is a workflow of its own — it gets defined
+//! separately rather than squeezed under the composer. Registered folders are
+//! still one click away in the workspace chip; this is how a new one joins.
+
 import { FolderIcon } from "./Icon";
 
-export interface Repository {
-  full_name: string;
-  description: string | null;
-  private: boolean;
-}
-
 export interface WorkspaceActions {
+  /** Native folder chooser. Resolves the registered folder id, or null when
+      the chooser was cancelled. */
   pickFolder: () => Promise<string | null>;
-  listRepositories: (page: number) => Promise<Repository[]>;
-  pickRepository: (repo: string) => Promise<string>;
-  signedIn: boolean;
-  signIn: () => void;
 }
 
 export function WorkspacePicker({
@@ -26,18 +25,6 @@ export function WorkspacePicker({
   busy: boolean;
   run: (action: () => Promise<void>) => Promise<void>;
 }) {
-  const [showRepos, setShowRepos] = useState(false);
-  const [repos, setRepos] = useState<Repository[]>([]);
-  const [page, setPage] = useState(0);
-  const [more, setMore] = useState(false);
-  const [query, setQuery] = useState("");
-  async function load(next: number) {
-    if (!actions) return;
-    const rows = await actions.listRepositories(next);
-    setRepos((old) => (next === 1 ? rows : [...old, ...rows]));
-    setPage(next);
-    setMore(rows.length === 50);
-  }
   return (
     <>
       <div className="newchat-pills">
@@ -48,110 +35,18 @@ export function WorkspacePicker({
           onClick={() =>
             void run(async () => {
               const picked = await actions!.pickFolder();
-              if (picked) {
-                onChange(picked);
-                setShowRepos(false);
-              }
+              if (picked) onChange(picked);
             })
           }
         >
           <FolderIcon open />
           Open folder
         </button>
-        <button
-          type="button"
-          className="newchat-pill"
-          disabled={busy || !actions}
-          aria-expanded={showRepos}
-          onClick={() => {
-            if (!actions?.signedIn) {
-              actions?.signIn();
-              return;
-            }
-            setShowRepos((old) => !old);
-            if (!showRepos && page === 0) void run(() => load(1));
-          }}
-        >
-          <svg
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.7"
-            aria-hidden="true"
-          >
-            <circle cx="6" cy="5" r="3" />
-            <circle cx="6" cy="19" r="3" />
-            <circle cx="18" cy="6" r="3" />
-            <path d="M6 8v8m12-7c0 6-12 0-12 7" />
-          </svg>
-          GitHub repository
-        </button>
       </div>
       {!actions && (
         <p className="workspace-hint">
-          Open the desktop app to browse folders or GitHub.
+          Open the desktop app to browse for a folder.
         </p>
-      )}
-      {showRepos && (
-        <div className="workspace-repos">
-          <input
-            type="text"
-            aria-label="Filter repositories"
-            placeholder="Filter loaded repositories…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          <div className="workspace-repo-list" aria-label="GitHub repositories">
-            {repos
-              .filter((repo) =>
-                repo.full_name.toLowerCase().includes(query.toLowerCase()),
-              )
-              .map((repo) => (
-                <button
-                  key={repo.full_name}
-                  type="button"
-                  disabled={busy}
-                  onClick={() =>
-                    void run(async () => {
-                      onChange(await actions!.pickRepository(repo.full_name));
-                      setShowRepos(false);
-                    })
-                  }
-                >
-                  <strong>{repo.full_name}</strong>
-                  <span>
-                    {repo.private ? "Private · " : ""}
-                    {repo.description ?? "GitHub repository"}
-                  </span>
-                </button>
-              ))}
-            {!busy &&
-              repos.filter((repo) =>
-                repo.full_name.toLowerCase().includes(query.toLowerCase()),
-              ).length === 0 && (
-                <p className="workspace-hint">No matching repositories.</p>
-              )}
-          </div>
-          {more && (
-            <button
-              className="btn"
-              type="button"
-              disabled={busy}
-              onClick={() => void run(() => load(page + 1))}
-            >
-              Load more repositories
-            </button>
-          )}
-          {page === 0 && !busy && (
-            <button
-              className="btn"
-              type="button"
-              onClick={() => void run(() => load(1))}
-            >
-              Retry
-            </button>
-          )}
-        </div>
       )}
     </>
   );

@@ -79,6 +79,8 @@ export const HARNESSES: readonly HarnessCard[] = [
     label: "Claude Code",
     blurb: "Anthropic's coding agent, wrapped in JaBot's UI",
     accent: "var(--h-claude)",
+    effortLevels: ["low", "medium", "high", "xhigh"],
+    permissionModes: ["default", "acceptEdits", "auto"],
     supportsModels: true,
     models: ["sonnet", "opus", "haiku"],
   },
@@ -87,6 +89,8 @@ export const HARNESSES: readonly HarnessCard[] = [
     label: "Codex",
     blurb: "OpenAI's coding agent",
     accent: "var(--h-codex)",
+    effortLevels: ["low", "medium", "high", "xhigh"],
+    permissionModes: ["default", "auto", "yolo"],
     supportsModels: true,
     models: [
       "gpt-6.2-sol",
@@ -121,6 +125,7 @@ export const HARNESSES: readonly HarnessCard[] = [
     label: "Gemini CLI",
     blurb: "Google's Gemini CLI over its documented ACP mode",
     accent: "var(--h-gemini)",
+    permissionModes: ["default", "acceptEdits", "yolo"],
     supportsModels: true,
     models: [
       "gemini-3.1-pro-preview",
@@ -135,6 +140,8 @@ export const HARNESSES: readonly HarnessCard[] = [
     label: "Antigravity CLI",
     blurb: "Google Antigravity over native ACP",
     accent: "var(--h-gemini)",
+    effortLevels: ["low", "medium", "high", "xhigh"],
+    permissionModes: ["default", "acceptEdits", "auto", "yolo"],
     supportsModels: true,
     models: [
       "gemini-4-neon-high",

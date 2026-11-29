@@ -141,12 +141,26 @@ test.describe("stable states @visual", () => {
       const opened = await openApp(browser, app, {
         theme,
         windowSize: "desktop",
+        // The greeting follows the clock (JAB-022); 18:30 UTC is "evening",
+        // and a fresh context starts the rotation at its first line.
+        fixedTime: "2026-06-15T18:30:00Z",
       });
       try {
         await opened.page.getByRole("button", { name: "New chat" }).click();
         await expect(
           opened.page.getByRole("region", { name: "New chat" }),
         ).toBeVisible();
+        await expect(
+          opened.page.getByRole("heading", {
+            name: "Evening, how are things?",
+          }),
+        ).toBeVisible();
+        await expect(
+          opened.page.getByRole("button", { name: /Permission mode:/ }),
+        ).toBeVisible();
+        await expect(
+          opened.page.getByRole("button", { name: /GitHub repository/ }),
+        ).toHaveCount(0);
         await shot(opened.page, `new-chat-${theme}-desktop`);
       } finally {
         await opened.close();

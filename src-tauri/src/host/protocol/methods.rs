@@ -635,8 +635,12 @@ pub struct BranchedFromView {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadOpenParams {
+    /// This session's effort. Omitted inherits the Settings default; `""` or
+    /// `"default"` is an explicit reset to the harness's native effort.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// This session's permission mode. Omitted inherits the Settings default;
+    /// `"default"` is explicit and overrides a saved mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -427,11 +427,15 @@ describe("App, once the host has answered", () => {
 
     // The cwd is the folder's, not the app's, and the folder travels with it —
     // that pair is what the host stamps the row with (setup-porting §19).
+    // Codex offers effort and permission, so the chips' Defaults go on the
+    // wire explicitly rather than inheriting whatever the host has saved.
     expect(openThread).toHaveBeenCalledWith({
       title: "Untitled session",
       cwd: "/Users/j/code/jabot",
       harnessId: "codex",
       folderId: "f-jabot",
+      effort: "",
+      permissionMode: "default",
     });
     expect(
       await screen.findByRole("heading", { name: "Untitled session" }),

@@ -28,6 +28,9 @@ export interface OpenOptions {
   theme?: CaptureTheme;
   windowSize?: WindowSize;
   firstRun?: boolean;
+  /** Pin `Date` (not timers) for states that read the clock — New Chat's
+      time-of-day greeting. Other states keep the real clock. */
+  fixedTime?: string;
 }
 
 export interface OpenedPage {
@@ -69,6 +72,10 @@ export async function openApp(
     },
     [THEME_KEY, theme] as const,
   );
+
+  if (options.fixedTime) {
+    await context.clock.setFixedTime(new Date(options.fixedTime));
+  }
 
   const page = await context.newPage();
   page.setDefaultTimeout(20_000);

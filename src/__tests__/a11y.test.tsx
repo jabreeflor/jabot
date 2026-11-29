@@ -38,7 +38,11 @@ import {
   workspacePr,
 } from "../../tests/support/pr-workspace-fixture";
 import { HARNESSES } from "../views/mock-host";
-import type { PairedDeviceView, SettingsView as HostSettings } from "../host";
+import type {
+  HostTarget as DiscoveredTarget,
+  PairedDeviceView,
+  SettingsView as HostSettings,
+} from "../host";
 
 const BOTS: Bot[] = [
   {
@@ -181,6 +185,17 @@ const SETTINGS: HostSettings = {
   idleTimeoutMs: 600_000,
   defaultFoldPolicy: "default",
   idleTimeoutFromEnv: false,
+};
+
+const STUDIO: DiscoveredTarget = {
+  id: "node-studio",
+  label: "studio",
+  local: false,
+  online: true,
+  optedIn: true,
+  confirmed: false,
+  dns: "studio.tail1234.ts.net",
+  ips: ["100.64.0.7"],
 };
 
 const DEVICE: PairedDeviceView = {
@@ -350,8 +365,35 @@ describe("primary views", () => {
   it("Settings has no critical or serious violations", async () => {
     const { container } = render(
       <SettingsView
-        settings={SETTINGS}
+        settings={{
+          ...SETTINGS,
+          playfulGreetings: true,
+          harnessDefaults: {
+            codex: {
+              model: "gpt-6.2-sol",
+              effort: "high",
+              permissionMode: "yolo",
+            },
+            claude: { model: "claude-retired-1" },
+          },
+          optedInHosts: ["node-studio"],
+          confirmedHosts: ["node-studio"],
+        }}
+        harnesses={HARNESSES}
         onSave={vi.fn(async () => SETTINGS)}
+        hostTargets={{
+          targets: [
+            { ...STUDIO, confirmed: true },
+            {
+              ...STUDIO,
+              id: "node-lab",
+              label: "lab",
+              online: false,
+              optedIn: false,
+            },
+          ],
+          tailscale: "running",
+        }}
         onRunSetup={vi.fn()}
         devices={[DEVICE]}
         devicesError={null}
@@ -362,7 +404,20 @@ describe("primary views", () => {
 
     await expectNoSeriousA11yViolations(container);
 
-    await userEvent.click(screen.getByRole("tab", { name: "Devices" }));
+    await userEvent.click(
+      screen.getByRole("tab", { name: "Harnesses & defaults" }),
+    );
+    await expectNoSeriousA11yViolations(container);
+
+    await userEvent.click(
+      screen.getByRole("button", { name: /Default model for Codex/ }),
+    );
+    await expectNoSeriousA11yViolations(container);
+    await userEvent.keyboard("{Escape}");
+
+    await userEvent.click(
+      screen.getByRole("tab", { name: "Devices & remote" }),
+    );
     await expectNoSeriousA11yViolations(container);
   });
 
@@ -435,6 +490,34 @@ describe("primary views", () => {
     await userEvent.click(screen.getByRole("button", { name: /Harness:/ }));
     expect(
       screen.getByRole("option", { name: /Claude Code/ }),
+    ).toBeInTheDocument();
+    await expectNoSeriousA11yViolations(container);
+  });
+
+  it("New Chat's session controls, host list and first-use guard have no critical or serious violations", async () => {
+    const { container } = render(
+      <NewChatView
+        harnesses={HARNESSES}
+        folders={FOLDER_CHOICES}
+        harnessDefaults={{ claude: { effort: "high", permissionMode: "auto" } }}
+        hostTargets={[STUDIO]}
+        onConfirmHost={vi.fn(async () => undefined)}
+        onStart={vi.fn()}
+      />,
+    );
+
+    await userEvent.click(
+      screen.getByRole("button", { name: /Permission mode:/ }),
+    );
+    await expectNoSeriousA11yViolations(container);
+    await userEvent.keyboard("{Escape}");
+
+    await userEvent.click(screen.getByRole("button", { name: /Host:/ }));
+    await expectNoSeriousA11yViolations(container);
+    await userEvent.click(screen.getByRole("option", { name: /studio/ }));
+
+    expect(
+      screen.getByRole("heading", { name: "Use studio for sessions?" }),
     ).toBeInTheDocument();
     await expectNoSeriousA11yViolations(container);
   });

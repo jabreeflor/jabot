@@ -15,8 +15,13 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { THEME_KEY } from "../theme";
+import { HARNESSES } from "../views/mock-host";
 import { SettingsView } from "../views/SettingsView";
-import type { PairedDeviceView, SettingsView as HostSettings } from "../host";
+import type {
+  HostTarget,
+  PairedDeviceView,
+  SettingsView as HostSettings,
+} from "../host";
 
 const SETTINGS: HostSettings = {
   idleTimeoutMs: 600_000,
@@ -40,8 +45,14 @@ function draw(over: Partial<Parameters<typeof SettingsView>[0]> = {}) {
 
 const minutes = () => screen.getByLabelText(/Go quiet after/);
 
+async function openHarnesses() {
+  await userEvent.click(
+    screen.getByRole("tab", { name: "Harnesses & defaults" }),
+  );
+}
+
 describe("SettingsView", () => {
-  it("declares Copilot capabilities instead of implying resume works", () => {
+  it("declares Copilot capabilities instead of implying resume works", async () => {
     draw({
       harnesses: [
         {
@@ -60,6 +71,7 @@ describe("SettingsView", () => {
         },
       ],
     });
+    await openHarnesses();
     expect(
       screen.getByText(
         /Resume after the Copilot process exits is not supported/,
@@ -67,7 +79,7 @@ describe("SettingsView", () => {
     ).toBeVisible();
   });
 
-  it("declares Gemini capabilities next to the enable toggle", () => {
+  it("declares Gemini capabilities next to the enable toggle", async () => {
     draw({
       harnesses: [
         {
@@ -80,7 +92,8 @@ describe("SettingsView", () => {
         },
       ],
     });
-    expect(screen.getByRole("checkbox", { name: /Gemini CLI/ })).toBeChecked();
+    await openHarnesses();
+    expect(screen.getByRole("switch", { name: /Gemini CLI/ })).toBeChecked();
     expect(screen.getByText(/session\/load/)).toBeVisible();
   });
 
@@ -98,15 +111,16 @@ describe("SettingsView", () => {
         },
       ],
     });
-    expect(screen.getByRole("checkbox", { name: /Pi/ })).not.toBeChecked();
+    await openHarnesses();
+    expect(screen.getByRole("switch", { name: /Pi/ })).not.toBeChecked();
     expect(screen.getByText("Install Pi adapter")).toBeVisible();
-    await userEvent.click(screen.getByRole("checkbox", { name: /Pi/ }));
+    await userEvent.click(screen.getByRole("switch", { name: /Pi/ }));
     expect(props.onSave).toHaveBeenCalledWith({
       disabledHarnessIds: ["custom"],
     });
   });
 
-  it("shows Cursor account-isolation notes on the enable row", () => {
+  it("shows Cursor account-isolation notes on the enable row", async () => {
     draw({
       harnesses: [
         {
@@ -127,9 +141,8 @@ describe("SettingsView", () => {
         },
       ],
     });
-    expect(
-      screen.getByRole("checkbox", { name: /Cursor Agent/ }),
-    ).toBeChecked();
+    await openHarnesses();
+    expect(screen.getByRole("switch", { name: /Cursor Agent/ })).toBeChecked();
     expect(screen.getByText(/not isolated per bot/)).toBeVisible();
   });
 
@@ -285,10 +298,9 @@ describe("SettingsView", () => {
       "aria-selected",
       "true",
     );
-    expect(screen.getByRole("tab", { name: "Devices" })).toHaveAttribute(
-      "aria-selected",
-      "false",
-    );
+    expect(
+      screen.getByRole("tab", { name: "Devices & remote" }),
+    ).toHaveAttribute("aria-selected", "false");
     expect(minutes()).toBeInTheDocument();
     expect(screen.queryByText("This Mac")).toBeNull();
   });
@@ -343,13 +355,376 @@ describe("SettingsView", () => {
     };
     draw({ devices: [phone] });
 
-    await userEvent.click(screen.getByRole("tab", { name: "Devices" }));
-
-    expect(screen.getByRole("tab", { name: "Devices" })).toHaveAttribute(
-      "aria-selected",
-      "true",
+    await userEvent.click(
+      screen.getByRole("tab", { name: "Devices & remote" }),
     );
+
+    expect(
+      screen.getByRole("tab", { name: "Devices & remote" }),
+    ).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText("Jabree's iPhone")).toBeInTheDocument();
     expect(screen.queryByLabelText(/Go quiet after/)).toBeNull();
+  });
+});
+
+/** JAB-022: the greeting is the host's `playfulGreetings`, two clear choices. */
+describe("SettingsView, new chat greeting", () => {
+  it("shows playful by default and turns it quiet with one click", async () => {
+    const props = draw({ settings: { ...SETTINGS, playfulGreetings: true } });
+
+    expect(screen.getByRole("radio", { name: /^Playful/ })).toBeChecked();
+    await userEvent.click(screen.getByRole("radio", { name: /^Quiet/ }));
+
+    expect(props.onSave).toHaveBeenCalledWith({ playfulGreetings: false });
+  });
+
+  it("reflects a quiet preference the host already has", () => {
+    draw({ settings: { ...SETTINGS, playfulGreetings: false } });
+    expect(screen.getByRole("radio", { name: /^Quiet/ })).toBeChecked();
+  });
+});
+
+/**
+ * JAB-021: per-harness defaults. Only what each harness supports is drawn,
+ * and a save sends the whole `harnessDefaults` map the host replaces.
+ */
+describe("SettingsView, harness defaults", () => {
+  const harnesses = HARNESSES.filter((harness) =>
+    ["claude", "codex", "agy", "pi"].includes(harness.id),
+  );
+
+  it("draws model, effort and permission only where the harness has them", async () => {
+    draw({ harnesses });
+    await openHarnesses();
+
+    expect(
+      screen.getByRole("button", { name: /Default model for Codex/ }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Default effort for Antigravity/ }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", {
+        name: /Default permission mode for Claude Code/,
+      }),
+    ).toBeInTheDocument();
+    // Pi advertises none of the three, so it says where they come from.
+    expect(
+      screen.queryByRole("button", { name: /Default model for Pi/ }),
+    ).toBeNull();
+    expect(screen.getByText(/follow Pi’s own configuration/)).toBeVisible();
+  });
+
+  it("offers YOLO only to harnesses that support it", async () => {
+    draw({ harnesses });
+    await openHarnesses();
+
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: /Default permission mode for Claude Code/,
+      }),
+    );
+    expect(screen.queryByRole("option", { name: /YOLO/ })).toBeNull();
+    expect(screen.getByRole("option", { name: /Accept edits/ })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+
+    await userEvent.click(
+      screen.getByRole("button", { name: /Default permission mode for Codex/ }),
+    );
+    expect(screen.getByRole("option", { name: /YOLO/ })).toBeVisible();
+    expect(screen.queryByRole("option", { name: /Accept edits/ })).toBeNull();
+  });
+
+  it("saves one harness's default without dropping another's", async () => {
+    const props = draw({
+      harnesses,
+      settings: {
+        ...SETTINGS,
+        harnessDefaults: { claude: { model: "opus", effort: "low" } },
+      },
+    });
+    await openHarnesses();
+
+    await userEvent.click(
+      screen.getByRole("button", { name: /Default effort for Codex/ }),
+    );
+    await userEvent.click(screen.getByRole("option", { name: "High" }));
+
+    expect(props.onSave).toHaveBeenCalledWith({
+      harnessDefaults: {
+        claude: { model: "opus", effort: "low" },
+        codex: { effort: "high" },
+      },
+    });
+  });
+
+  it("clears a field back to the harness default rather than storing it", async () => {
+    const props = draw({
+      harnesses,
+      settings: {
+        ...SETTINGS,
+        harnessDefaults: {
+          codex: { model: "gpt-6.2-sol", permissionMode: "yolo" },
+        },
+      },
+    });
+    await openHarnesses();
+
+    await userEvent.click(
+      screen.getByRole("button", { name: /Default model for Codex/ }),
+    );
+    await userEvent.click(
+      screen.getByRole("option", { name: "Harness default" }),
+    );
+    expect(props.onSave).toHaveBeenLastCalledWith({
+      harnessDefaults: { codex: { permissionMode: "yolo" } },
+    });
+  });
+
+  it("captions a YOLO default with what it allows", async () => {
+    draw({
+      harnesses,
+      settings: {
+        ...SETTINGS,
+        harnessDefaults: { agy: { permissionMode: "yolo" } },
+      },
+    });
+    await openHarnesses();
+
+    expect(
+      screen.getByRole("button", {
+        name: /Default permission mode for Antigravity/,
+      }),
+    ).toHaveTextContent("YOLO");
+    expect(screen.getByText(/run commands without asking/)).toBeVisible();
+  });
+
+  it("flags a retired saved model and drops it from the next save", async () => {
+    const props = draw({
+      harnesses,
+      settings: {
+        ...SETTINGS,
+        harnessDefaults: { claude: { model: "claude-retired-1" } },
+      },
+    });
+    await openHarnesses();
+
+    expect(screen.getByText("Retired")).toBeVisible();
+    expect(
+      screen.getByText(/claude-retired-1 is no longer offered/),
+    ).toBeVisible();
+    // The control shows what will actually be used, not the dead id.
+    expect(
+      screen.getByRole("button", { name: /Default model for Claude Code/ }),
+    ).toHaveTextContent("Harness default");
+
+    // The host validates every entry, so an unrelated save must not carry
+    // the dead model along with it.
+    await userEvent.click(
+      screen.getByRole("button", { name: /Default effort for Codex/ }),
+    );
+    await userEvent.click(screen.getByRole("option", { name: "Low" }));
+    expect(props.onSave).toHaveBeenCalledWith({
+      harnessDefaults: { codex: { effort: "low" } },
+    });
+  });
+
+  /** Codex review on #321: a custom harness whose catalog file was removed
+      left its entry in the saved map, and the host refused every later save
+      with `Unknown harness`. The save reconciles against the loaded catalog. */
+  it("drops a removed custom harness's default so other edits still save", async () => {
+    const props = draw({
+      harnesses,
+      settings: {
+        ...SETTINGS,
+        harnessDefaults: {
+          "custom-gone": { model: "my-model" },
+          claude: { effort: "low" },
+        },
+      },
+    });
+    await openHarnesses();
+
+    await userEvent.click(
+      screen.getByRole("button", { name: /Default effort for Codex/ }),
+    );
+    await userEvent.click(screen.getByRole("option", { name: "High" }));
+    expect(props.onSave).toHaveBeenCalledWith({
+      harnessDefaults: {
+        claude: { effort: "low" },
+        codex: { effort: "high" },
+      },
+    });
+  });
+
+  /** Codex review on #321: the custom harness is deleted *after* Settings
+      loaded its catalog, so the displayed catalog still lists it and the
+      first save names it. The host refuses with `Unknown harness`; the pane
+      re-reads the catalog, reconciles against it, and retries once. */
+  it("refreshes the catalog and retries when a save names a harness that has since gone", async () => {
+    const custom = {
+      ...harnesses[0],
+      id: "my-engine",
+      label: "My Engine",
+      reserved: false,
+    };
+    const onSave = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Unknown harness my-engine"))
+      .mockResolvedValue(SETTINGS);
+    const onRefreshHarnesses = vi.fn(async () => harnesses);
+    draw({
+      harnesses: [...harnesses, custom],
+      onSave,
+      onRefreshHarnesses,
+      settings: {
+        ...SETTINGS,
+        harnessDefaults: { "my-engine": { effort: "low" } },
+      },
+    });
+    await openHarnesses();
+
+    await userEvent.click(
+      screen.getByRole("button", { name: /Default effort for Codex/ }),
+    );
+    await userEvent.click(screen.getByRole("option", { name: "High" }));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2));
+    expect(onSave).toHaveBeenNthCalledWith(1, {
+      harnessDefaults: {
+        "my-engine": { effort: "low" },
+        codex: { effort: "high" },
+      },
+    });
+    expect(onRefreshHarnesses).toHaveBeenCalledTimes(1);
+    expect(onSave).toHaveBeenNthCalledWith(2, {
+      harnessDefaults: { codex: { effort: "high" } },
+    });
+    expect(await screen.findByText("Saved.")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("does not retry a refusal that is not about a missing harness", async () => {
+    const onSave = vi.fn(async () => {
+      throw new Error("harnessDefaults.codex.effort: bogus");
+    });
+    const onRefreshHarnesses = vi.fn(async () => harnesses);
+    draw({ harnesses, onSave, onRefreshHarnesses });
+    await openHarnesses();
+
+    await userEvent.click(
+      screen.getByRole("button", { name: /Default effort for Codex/ }),
+    );
+    await userEvent.click(screen.getByRole("option", { name: "High" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/bogus/);
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onRefreshHarnesses).not.toHaveBeenCalled();
+  });
+
+  /** The stand-in catalog has no custom harnesses, so reconciling against it
+      would throw their defaults away. Edits wait for the host's list. */
+  it("holds default edits until the host's harness catalog lands", async () => {
+    draw({ harnesses, harnessCatalogLoaded: false });
+    await openHarnesses();
+
+    expect(
+      screen.getByRole("button", { name: /Default effort for Codex/ }),
+    ).toBeDisabled();
+  });
+
+  it("hides the defaults of a harness that is turned off", async () => {
+    draw({
+      harnesses,
+      settings: { ...SETTINGS, disabledHarnessIds: ["codex"] },
+    });
+    await openHarnesses();
+
+    expect(screen.getByRole("switch", { name: /Codex/ })).not.toBeChecked();
+    expect(
+      screen.queryByRole("button", { name: /Default model for Codex/ }),
+    ).toBeNull();
+  });
+});
+
+/**
+ * JAB-023: Tailscale machines are listed for opt-in. Discovery is not
+ * permission: a machine shows in New Chat only once it is switched on here.
+ */
+describe("SettingsView, remote machines", () => {
+  const studio: HostTarget = {
+    id: "node-studio",
+    label: "studio",
+    local: false,
+    online: true,
+    optedIn: false,
+    confirmed: false,
+    dns: "studio.tail1234.ts.net",
+    ips: ["100.64.0.7"],
+  };
+
+  async function openRemote() {
+    await userEvent.click(
+      screen.getByRole("tab", { name: "Devices & remote" }),
+    );
+  }
+
+  it("says how to get discovery when Tailscale is not available", async () => {
+    draw({ hostTargets: { targets: [], tailscale: "unavailable" } });
+    await openRemote();
+
+    expect(screen.getByText(/Install Tailscale and sign in/)).toBeVisible();
+    expect(screen.getByText("This Mac")).toBeVisible();
+    expect(screen.queryByRole("switch")).toBeNull();
+  });
+
+  it("says so when the tailnet has nobody else on it", async () => {
+    draw({ hostTargets: { targets: [], tailscale: "running" } });
+    await openRemote();
+
+    expect(
+      screen.getByText("No other machines on this tailnet yet."),
+    ).toBeVisible();
+  });
+
+  it("opts a discovered machine in and reloads the list", async () => {
+    const reload = vi.fn();
+    const props = draw({
+      settings: { ...SETTINGS, optedInHosts: ["node-old"] },
+      hostTargets: { targets: [studio], tailscale: "running", reload },
+    });
+    await openRemote();
+
+    expect(screen.getByText(/studio\.tail1234\.ts\.net/)).toBeVisible();
+    await userEvent.click(
+      screen.getByRole("switch", { name: "Show studio in New Chat" }),
+    );
+
+    expect(props.onSave).toHaveBeenCalledWith({
+      optedInHosts: ["node-old", "node-studio"],
+    });
+    await waitFor(() => expect(reload).toHaveBeenCalled());
+  });
+
+  it("forgets a confirmation without opting the machine out", async () => {
+    const props = draw({
+      settings: {
+        ...SETTINGS,
+        optedInHosts: ["node-studio"],
+        confirmedHosts: ["node-studio"],
+      },
+      hostTargets: {
+        targets: [{ ...studio, optedIn: true, confirmed: true, online: false }],
+        tailscale: "running",
+      },
+    });
+    await openRemote();
+
+    expect(screen.getByText("Offline")).toBeVisible();
+    expect(screen.getByText(/Confirmed/)).toBeVisible();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Forget confirmation for studio" }),
+    );
+    expect(props.onSave).toHaveBeenCalledWith({ confirmedHosts: [] });
   });
 });
