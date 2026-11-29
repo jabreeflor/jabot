@@ -32,6 +32,8 @@ import {
   HARNESS_INSTALL,
   HARNESS_LIST,
   HOST_HEALTH,
+  HOST_TARGETS,
+  type HostTarget,
   HOST_HELLO,
   HOST_RPC_EVENT,
   INBOX_LIST,
@@ -551,6 +553,11 @@ export class HostClient {
   }
 
   /** Every app-wide preference, as it is actually in force (#26). */
+  async targets() {
+    return this.request<{ targets: HostTarget[]; refreshing: boolean }>(
+      HOST_TARGETS,
+    );
+  }
   async settings(): Promise<SettingsView> {
     return this.request<SettingsView>(SETTINGS_GET);
   }

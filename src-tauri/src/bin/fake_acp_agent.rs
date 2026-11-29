@@ -83,6 +83,13 @@ use std::process::{Command, Stdio};
 
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_else(|| "echo".into());
+    if mode == "silent-launch" && std::env::args().any(|arg| arg == "--model") {
+        std::process::exit(2);
+    }
+    if mode == "reject-launch-model" && std::env::args().any(|arg| arg == "--model") {
+        eprintln!("Unsupported model passed to --model");
+        std::process::exit(2);
+    }
     if mode == "grandchild" {
         spawn_linger_grandchild(std::env::args().nth(2));
     }
@@ -165,6 +172,13 @@ fn main() {
         let method = msg["method"].as_str().unwrap_or("");
         let id = msg.get("id").cloned();
         match method {
+            "initialize"
+                if mode == "auth-with-model-warning"
+                    && std::env::args().any(|arg| arg == "--model") =>
+            {
+                eprintln!("warning: unsupported model in an unrelated profile");
+                reply_error(&mut stdout, id, -32000, "not authenticated");
+            }
             "initialize" if mode == "auth-fail" => reply_error(
                 &mut stdout,
                 id,
@@ -219,6 +233,11 @@ fn main() {
                     continue;
                 }
                 eprintln!("session_new={}", msg["params"]);
+                if mode == "model-with-auth-warning" && msg["params"]["model"].is_string() {
+                    eprintln!("login required");
+                    reply_error(&mut stdout, id, -32602, "unsupported model");
+                    continue;
+                }
                 if mode == "auth-fail" {
                     error(
                         &mut stdout,
@@ -228,27 +247,66 @@ fn main() {
                     );
                     continue;
                 }
+                if mode == "reject-session-model" && msg["params"].get("model").is_some() {
+                    error(&mut stdout, id, -32602, "Selected model is retired");
+                    continue;
+                }
                 sessions_minted += 1;
                 let minted = format!("sess-fake-{sessions_minted}");
                 session_id = Some(minted.clone());
+                let default_model = if mode == "retired-model" {
+                    "replacement"
+                } else {
+                    "sonnet"
+                };
                 let current = msg["params"]
                     .get("model")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("sonnet");
-                reply(
-                    &mut stdout,
-                    id,
-                    serde_json::json!({
-                        "sessionId": minted,
-                        "models": {
-                            "availableModels": [
-                                { "modelId": "sonnet", "name": "Sonnet" },
-                                { "modelId": "opus", "name": "Opus" }
-                            ],
-                            "currentModelId": current
-                        }
-                    }),
-                );
+                    .filter(|_| mode != "retired-model")
+                    .unwrap_or(default_model);
+                let mut info = serde_json::json!({
+                    "sessionId": minted,
+                    "modes": {"availableModes":[{"id":"agent"},{"id":"agent-full-access"}]},
+                    "models": {
+                        "availableModels": [
+                            { "modelId": default_model, "name": default_model },
+                            { "modelId": "opus", "name": "Opus" }
+                        ],
+                        "currentModelId": current
+                    }
+                });
+                match mode.as_str() {
+                    "empty-models" => info["models"] = serde_json::json!({"availableModels":[]}),
+                    "old-model" => {
+                        info["models"] =
+                            serde_json::json!({"availableModels":[{"modelId":"old-model"}]})
+                    }
+                    "unlisted-models" => {
+                        info.as_object_mut().unwrap().remove("models");
+                    }
+                    _ => {}
+                }
+                reply(&mut stdout, id, info);
+            }
+            "session/set_mode"
+                if mode == "strict-codex"
+                    && !matches!(
+                        msg["params"]["modeId"].as_str(),
+                        Some("agent" | "agent-full-access")
+                    ) =>
+            {
+                error(&mut stdout, id, -32602, "Mode was not advertised");
+            }
+            "session/set_model" | "session/set_config" | "session/set_config_option"
+                if mode == "retired-model"
+                    && (msg["params"]["modelId"] == "gemini-4-neon-high"
+                        || msg["params"]["value"] == "gemini-4-neon-high") =>
+            {
+                error(&mut stdout, id, -32602, "Model retired");
+            }
+            "session/set_mode" => {
+                eprintln!("session_set_mode={}", msg["params"]);
+                reply(&mut stdout, id, serde_json::json!({}));
             }
             "session/set_model" => {
                 eprintln!("session_set_model={}", msg["params"]);

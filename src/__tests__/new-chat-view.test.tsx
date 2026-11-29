@@ -117,6 +117,25 @@ describe("NewChatView", () => {
     ).toBeInTheDocument();
   });
 
+  it("sends an explicit clear after choosing Harness default over a saved pin", async () => {
+    const props = renderView({
+      harnesses: HARNESSES.map((h) =>
+        h.id === "claude" ? { ...h, lastModel: "sonnet" } : h,
+      ),
+    });
+    await userEvent.click(
+      screen.getByRole("button", { name: "Model: sonnet" }),
+    );
+    await userEvent.click(
+      screen.getByRole("option", { name: "Harness default" }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Start session" }),
+    );
+    expect(props.onStart).toHaveBeenCalledWith(
+      expect.objectContaining({ model: "" }),
+    );
+  });
   it("sends the Claude model the chip picked", async () => {
     const props = renderView();
     await userEvent.click(screen.getByRole("button", { name: /Model:/ }));
@@ -133,7 +152,7 @@ describe("NewChatView", () => {
     const props = renderView({
       harnesses: HARNESSES.map((harness) =>
         harness.id === "opencode"
-          ? { ...harness, models: ["anthropic/claude-sonnet-4-5"] }
+          ? { ...harness, models: ["anthropic/claude-sonnet-5-5"] }
           : harness,
       ),
     });
@@ -175,7 +194,28 @@ describe("NewChatView", () => {
       ),
     });
     expect(
-      screen.getByRole("button", { name: "Model: Harness default" }),
+      screen.getByRole("button", {
+        name: "Model: Harness default (claude-invented-id unavailable)",
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it("offers only the harness default when the adapter advertises zero models", async () => {
+    renderView({
+      harnesses: HARNESSES.map((h) =>
+        h.id === "claude" ? { ...h, models: [], lastModel: "old-model" } : h,
+      ),
+    });
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: "Model: Harness default (old-model unavailable)",
+      }),
+    );
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(
+      screen.getByRole("option", {
+        name: "Harness default (old-model unavailable)",
+      }),
     ).toBeInTheDocument();
   });
 
@@ -216,7 +256,7 @@ describe("NewChatView", () => {
     const props = renderView({
       harnesses: HARNESSES.map((harness) =>
         harness.id === "opencode"
-          ? { ...harness, models: ["anthropic/claude-sonnet-4-5"] }
+          ? { ...harness, models: ["anthropic/claude-sonnet-5-5"] }
           : harness,
       ),
     });
@@ -226,7 +266,7 @@ describe("NewChatView", () => {
     ).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: /Model:/ }));
     await userEvent.click(
-      screen.getByRole("option", { name: "anthropic/claude-sonnet-4-5" }),
+      screen.getByRole("option", { name: "anthropic/claude-sonnet-5-5" }),
     );
     await userEvent.click(
       screen.getByRole("button", { name: "Start session" }),
@@ -234,7 +274,7 @@ describe("NewChatView", () => {
     expect(props.onStart).toHaveBeenCalledWith(
       expect.objectContaining({
         harnessId: "opencode",
-        model: "anthropic/claude-sonnet-4-5",
+        model: "anthropic/claude-sonnet-5-5",
       }),
     );
   });

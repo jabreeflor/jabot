@@ -19,6 +19,8 @@ pub struct HarnessRuntime {
     pub env: BTreeMap<String, String>,
     pub install_hint: Option<String>,
     pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permission_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +45,8 @@ impl HarnessRuntime {
             env: spec.env.clone().unwrap_or_default(),
             install_hint: spec.install_hint.clone(),
             model: spec.model.clone(),
+            effort: spec.effort.clone(),
+            permission_mode: spec.permission_mode.clone(),
         })
     }
 
@@ -56,6 +60,8 @@ impl HarnessRuntime {
             env,
             install_hint: row.install_hint.clone(),
             model: None,
+            effort: None,
+            permission_mode: None,
         })
     }
 
@@ -96,6 +102,11 @@ impl HarnessRuntime {
             env,
             install_hint,
             model,
+            effort: obj.get("effort").and_then(Value::as_str).map(String::from),
+            permission_mode: obj
+                .get("permissionMode")
+                .and_then(Value::as_str)
+                .map(String::from),
         })
     }
 
@@ -171,6 +182,8 @@ mod tests {
             env: BTreeMap::new(),
             install_hint: None,
             model: None,
+            effort: None,
+            permission_mode: None,
         };
         match runtime.probe() {
             ProbeResult::Installed(path) => {
@@ -193,6 +206,8 @@ mod tests {
             env: BTreeMap::new(),
             install_hint: Some("brew install nope".into()),
             model: None,
+            effort: None,
+            permission_mode: None,
         };
         match runtime.probe() {
             ProbeResult::Missing { command, hint } => {

@@ -15,7 +15,8 @@ export interface Settings {
   /** Why the last load or save failed, for the pane to say. */
   error: string | null;
   /**
-   * Write what changed and take the host's whole answer as the new state.
+   * Write a settings patch and take the host's validated answer as the new state.
+   * A supplied harnessDefaults map replaces the previous map.
    *
    * Resolves with it, or throws the host's error — the pane keeps what was
    * typed on a refusal, because a rejected value is one edit away from a

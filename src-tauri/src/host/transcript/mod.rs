@@ -332,6 +332,8 @@ mod tests {
     fn open_thread(session: &mut HostSession, thread_id: &str) {
         session
             .thread_open(crate::host::protocol::methods::ThreadOpenParams {
+                effort: None,
+                permission_mode: None,
                 thread_id: Some(thread_id.into()),
                 title: "Auth migration".into(),
                 cwd: std::env::temp_dir().to_string_lossy().into_owned(),

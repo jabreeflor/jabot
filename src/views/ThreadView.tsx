@@ -422,12 +422,13 @@ export function LiveThreadView({
 }) {
   const { stream, error, send, cancel, answer, answerInteraction, react } =
     useThreadTranscript(client, thread.id);
-  // Fetched once per thread rather than folded into the transcript stream:
-  // provenance is a fact about how the thread began, so it cannot change while
-  // you are reading it, and re-asking on every `session/update` would be a
-  // round trip per streamed chunk. The component is keyed on the thread by its
-  // caller, so switching threads remounts and asks again.
-  const { facts, applyState } = useThreadFacts(client, thread.id);
+  // A retired model changes the stored pin during attach. Refresh the chip
+  // on that event without polling thread/state for each streamed chunk.
+  const { facts, applyState } = useThreadFacts(
+    client,
+    thread.id,
+    stream.modelFallbackSeq,
+  );
   const [resumeNotice, setResumeNotice] = useState<ResumeNoticeLine | null>(
     null,
   );
@@ -554,7 +555,12 @@ export function LiveThreadView({
       onOpenSource={onOpenThread}
       model={model}
       onModelChange={onModelChange}
-      modelApplyStatus={modelApplyStatus}
+      modelApplyStatus={
+        modelApplyStatus ??
+        (!model && stream.modelFallbackSeq !== undefined
+          ? "The saved model is unavailable. Using the harness default."
+          : null)
+      }
     />
   );
 }
@@ -590,6 +596,7 @@ function factsOf(state: ThreadStateResult): ThreadFacts {
 function useThreadFacts(
   client: HostClient,
   threadId: string,
+  modelFallbackSeq?: number,
 ): {
   facts: ThreadFacts | undefined;
   /** Fold in a `thread/state` somebody else already has — a resume answers
@@ -618,7 +625,7 @@ function useThreadFacts(
     return () => {
       cancelled = true;
     };
-  }, [client, threadId]);
+  }, [client, threadId, modelFallbackSeq]);
   return { facts, applyState };
 }
 

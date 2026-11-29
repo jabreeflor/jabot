@@ -11,6 +11,7 @@ use serde_json::Value;
 pub const PROTOCOL_VERSION: u32 = 1;
 
 pub const HOST_HELLO: &str = "host/hello";
+pub const HOST_TARGETS: &str = "host/targets";
 pub const HOST_HEALTH: &str = "host/health";
 pub const SESSION_PROMPT: &str = "session/prompt";
 pub const SESSION_CANCEL: &str = "session/cancel";
@@ -106,6 +107,9 @@ pub const SYNC_RESUME_FROM: &str = "sync/resumeFrom";
 pub const CLIENT_METHODS: &[&str] = &[
     HOST_HELLO,
     HOST_HEALTH,
+    HOST_TARGETS,
+    SETTINGS_GET,
+    SETTINGS_SET,
     SESSION_PROMPT,
     SESSION_CANCEL,
     PERMISSION_REPLY,
@@ -305,6 +309,10 @@ pub struct HealthResult {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
     pub command: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args: Option<Vec<String>>,
@@ -615,6 +623,10 @@ pub struct BranchedFromView {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadOpenParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
     pub title: String,
@@ -1717,6 +1729,10 @@ pub enum HarnessStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessCardView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Vec<String>>,
+    pub effort_levels: Vec<String>,
+    pub permission_modes: Vec<String>,
     pub id: String,
     pub label: String,
     pub blurb: String,
@@ -1814,8 +1830,8 @@ pub struct HarnessReport {
     pub install_url: Option<String>,
     pub elapsed_ms: u64,
     /// `provider/model` lines the Doctor's models probe printed.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub models: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Vec<String>>,
     /// Last model this machine picked for this harness, when one was stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_model: Option<String>,
@@ -2126,6 +2142,17 @@ impl GithubLoginParams {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HarnessDefault {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+}
+
 /// Every app-wide preference, in one answer.
 ///
 /// Whole rather than partial on the way out, including from `settings/set`, so
@@ -2134,6 +2161,10 @@ impl GithubLoginParams {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsView {
+    pub harness_defaults: std::collections::BTreeMap<String, HarnessDefault>,
+    pub playful_greetings: bool,
+    pub confirmed_hosts: Vec<String>,
+    pub opted_in_hosts: Vec<String>,
     #[serde(default)]
     pub disabled_harness_ids: Vec<String>,
     /// The stuck backstop's silence threshold. Always the value in force, so
@@ -2155,6 +2186,10 @@ pub struct SettingsView {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsSetParams {
+    pub harness_defaults: Option<std::collections::BTreeMap<String, HarnessDefault>>,
+    pub playful_greetings: Option<bool>,
+    pub confirmed_hosts: Option<Vec<String>>,
+    pub opted_in_hosts: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disabled_harness_ids: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

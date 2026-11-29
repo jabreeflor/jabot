@@ -1409,62 +1409,56 @@ impl HostSession {
     }
 
     fn runtime_json_for(&self, params: &ThreadOpenParams) -> Result<String, RpcError> {
-        if let Some(spec) = &params.runtime {
-            let mut runtime = json!({ "command": spec.command });
-            if let Some(args) = &spec.args {
-                runtime["args"] = json!(args);
+        let id = &params.harness_id;
+        let mut spec = if let Some(spec) = params
+            .runtime
+            .clone()
+            .or_else(|| self.catalog_runtime_spec(id))
+        {
+            spec
+        } else {
+            let row = self
+                .store_or_err()?
+                .get_harness(id)
+                .map_err(store_error)?
+                .ok_or_else(|| {
+                    RpcError::InvalidParams(format!("unknown harness {id} and no runtime override"))
+                })?;
+            super::protocol::methods::RuntimeSpec {
+                command: row.command,
+                args: serde_json::from_str(&row.args_json).ok(),
+                env: serde_json::from_str(&row.env_json).ok(),
+                install_hint: row.install_hint,
+                model: None,
+                effort: None,
+                permission_mode: None,
             }
-            if let Some(env) = &spec.env {
-                runtime["env"] = json!(env);
-            }
-            if let Some(hint) = &spec.install_hint {
-                runtime["installHint"] = json!(hint);
-            }
-            if let Some(model) = spec.model.as_deref().or(params.model.as_deref()) {
-                runtime["model"] = json!(model);
-            }
-            return Ok(runtime.to_string());
-        }
-        // The catalog knows which of a card's candidate commands this machine
-        // actually has — the difference between `claude-agent-acp` and the
-        // older `claude-code-acp` — so a thread snapshots what would really
-        // spawn rather than the first name in the table (#13).
-        if let Some(spec) = self.catalog_runtime_spec(&params.harness_id) {
-            let mut runtime = json!({ "command": spec.command });
-            if let Some(args) = &spec.args {
-                runtime["args"] = json!(args);
-            }
-            if let Some(env) = &spec.env {
-                runtime["env"] = json!(env);
-            }
-            if let Some(hint) = &spec.install_hint {
-                runtime["installHint"] = json!(hint);
-            }
-            if let Some(model) = params.model.as_deref() {
-                runtime["model"] = json!(model);
-            }
-            return Ok(runtime.to_string());
-        }
-        let row = self
-            .store_or_err()?
-            .get_harness(&params.harness_id)
-            .map_err(store_error)?
-            .ok_or_else(|| {
-                RpcError::InvalidParams(format!(
-                    "unknown harness {} and no runtime override",
-                    params.harness_id
-                ))
-            })?;
-        let mut runtime = json!({
-            "command": row.command,
-            "args": serde_json::from_str::<Value>(&row.args_json).unwrap_or_else(|_| json!([])),
-            "env": serde_json::from_str::<Value>(&row.env_json).unwrap_or_else(|_| json!({})),
-            "installHint": row.install_hint,
+        };
+        let defaults = self.harness_default(id)?;
+        let saved_model = defaults.model.filter(|model| {
+            let models = self
+                .cached_advertised_models(id)
+                .or_else(|| super::harness::catalog::fallback_models(id));
+            models.is_none_or(|ids| ids.contains(model))
         });
-        if let Some(model) = params.model.as_deref() {
-            runtime["model"] = json!(model);
-        }
-        Ok(runtime.to_string())
+        spec.model = params
+            .model
+            .clone()
+            .or(spec.model)
+            .or(saved_model)
+            .filter(|model| !model.is_empty());
+        spec.effort = params.effort.clone().or(spec.effort).or(defaults.effort);
+        spec.permission_mode = params
+            .permission_mode
+            .clone()
+            .or(spec.permission_mode)
+            .or(defaults.permission_mode);
+        super::settings::validate_controls(
+            id,
+            spec.effort.as_deref(),
+            spec.permission_mode.as_deref(),
+        )?;
+        serde_json::to_string(&spec).map_err(|e| RpcError::Internal(e.to_string()))
     }
 }
 

@@ -67,6 +67,7 @@ describe("PR view speed", () => {
     expect(
       screen.getByRole("tab", { name: /Files changed/ }),
     ).toBeInTheDocument();
+    await act(async () => {});
   });
 
   it("only refreshes the board on back when the visit changed the PR", async () => {

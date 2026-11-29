@@ -823,6 +823,15 @@ impl Store {
         settings::get_setting(&self.conn, key)
     }
 
+    pub fn set_settings(&self, values: &[(&str, String)]) -> Result<(), StoreError> {
+        let transaction = self.conn.unchecked_transaction()?;
+        for (key, value) in values {
+            settings::set_setting(&transaction, key, value)?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
     pub fn set_setting(&self, key: &str, value: &str) -> Result<(), StoreError> {
         settings::set_setting(&self.conn, key, value)
     }
