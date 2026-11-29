@@ -170,7 +170,8 @@ impl HostSession {
                 // (`keep-alive.md`: "Do not session/new. That orphans the
                 // conversation."). The supervisor resumes when it can and says
                 // so when it cannot; only then is a new session minted (#21).
-                match self.attach_session(&thread_id, &cwd) {
+                let runtime = self.resolve_runtime(&params)?;
+                match self.attach_session(&thread_id, &cwd, &runtime) {
                     Ok(id) => id,
                     Err(err) => {
                         self.forget_adapter(&thread_id);
@@ -523,7 +524,10 @@ impl HostSession {
         thread_id: &str,
         current: &HarnessRuntime,
     ) -> Option<HarnessRuntime> {
-        let spec = self.recover_runtime(&current.id, &current.command, &current.args)?;
+        let mut spec = self.recover_runtime(&current.id, &current.command, &current.args)?;
+        spec.model = current.model.clone();
+        spec.effort = current.effort.clone();
+        spec.permission_mode = current.permission_mode.clone();
         let recovered = HarnessRuntime::from_spec(current.id.clone(), &spec).ok()?;
         if let Some(store) = &self.store {
             match serde_json::to_string(&spec) {

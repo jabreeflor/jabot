@@ -92,6 +92,87 @@ function waitForAdapterLog(
 }
 
 describe("adapter spawn", () => {
+  it("applies saved Codex controls on the wire and allows thread overrides", async () => {
+    const { client, host } = await connected({ persistent: true });
+    await client.saveSettings({
+      harnessDefaults: { codex: { model: "gpt-6.2-sol", effort: "high" } },
+    });
+    const options = {
+      cwd: tmpdir(),
+      title: "Codex",
+      harnessId: "codex",
+      runtime: fakeAcpRuntime(),
+    };
+    expect(
+      (await client.openThread({ ...options, threadId: "defaults" })).model,
+    ).toBe("gpt-6.2-sol");
+    await client.prompt({ threadId: "defaults", content: "hi" });
+    const log = await host.waitForAdapterLog(
+      "defaults",
+      "session_set_config_option=",
+    );
+    expect(log).toContain('"modelId":"gpt-6.2-sol"');
+    expect(log).toContain('"configId":"reasoning_effort"');
+    expect(log).toContain('"value":"high"');
+    expect(
+      (
+        await client.openThread({
+          ...options,
+          threadId: "override",
+          model: "gpt-6.2-astra",
+          effort: "low",
+        })
+      ).model,
+    ).toBe("gpt-6.2-astra");
+    await client.prompt({ threadId: "override", content: "hi" });
+    expect(
+      await host.waitForAdapterLog("override", "session_set_config_option="),
+    ).toContain('"value":"low"');
+  });
+
+  it("streams an Antigravity session and cancels its pending permission", async () => {
+    const { client, host } = await connected({ persistent: true });
+    await client.saveSettings({
+      harnessDefaults: {
+        agy: { permissionMode: "yolo", model: "gemini-4-neon-high" },
+      },
+    });
+    await client.openThread({
+      threadId: "agy-session",
+      title: "Antigravity",
+      cwd: tmpdir(),
+      harnessId: "agy",
+      runtime: fakeAcpRuntime("permission"),
+      permissionMode: "auto",
+      model: "gemini-4-neon-high",
+      effort: "high",
+    });
+    await client.prompt({ threadId: "agy-session", content: "hi" });
+    await host.waitFor(isUpdate("agy-session", "agent_message_chunk"));
+    await host.waitFor(PERMISSION_ASK);
+    await client.cancel({ threadId: "agy-session" });
+    const log = await host.waitForAdapterLog("agy-session", "cancelled");
+    expect(log).toContain('"configId":"thought_level"');
+    expect(log).toContain('"modeId":"auto"');
+    // The fake adapter advertised only sonnet and opus. A subsequent thread
+    // falls back, while Settings retains the original preference for editing.
+    const next = await client.openThread({
+      title: "New catalog",
+      cwd: tmpdir(),
+      harnessId: "agy",
+      runtime: fakeAcpRuntime(),
+    });
+    expect(next.model).toBeUndefined();
+    expect((await client.settings()).harnessDefaults?.agy?.model).toBe(
+      "gemini-4-neon-high",
+    );
+    expect(log).toContain('"modelId":"gemini-4-neon-high"');
+    expect(log).toContain("permission_reply=");
+    expect((await client.deleteThread({ threadId: "agy-session" })).state).toBe(
+      "deleted",
+    );
+  });
+
   it("completes the ACP handshake and accepts the prompt", async () => {
     const { host } = await connected();
 

@@ -73,6 +73,8 @@ impl HostSession {
             .unwrap_or_else(|| source.cwd.clone());
         let runtime = serde_json::from_str::<RuntimeSpec>(&source.runtime_json).ok();
         let opened = self.thread_open(ThreadOpenParams {
+            effort: None,
+            permission_mode: None,
             thread_id: None,
             title: branch_title(&source.title),
             cwd: folder_cwd,
@@ -236,6 +238,8 @@ mod tests {
     fn open(session: &mut HostSession, thread_id: &str) {
         session
             .thread_open(super::super::super::protocol::methods::ThreadOpenParams {
+                effort: None,
+                permission_mode: None,
                 thread_id: Some(thread_id.into()),
                 title: "Auth migration".into(),
                 cwd: "/tmp".into(),

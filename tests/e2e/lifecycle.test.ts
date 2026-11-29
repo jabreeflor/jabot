@@ -239,7 +239,11 @@ describe("run ledger", () => {
     // The run is closed, so a second prompt is a retry rather than RUN_IN_FLIGHT.
     const retry = await client.prompt({ threadId: "t-died", content: "again" });
     expect(retry.accepted).toBe(true);
-    const again = await settle(client, "t-died", (s) => s.latestRun?.seq === 2);
+    const again = await settle(
+      client,
+      "t-died",
+      (s) => s.latestRun?.seq === 2 && s.latestRun.state === "failed",
+    );
     expect(again.latestRun?.state).toBe("failed");
     expect(again.lastStopReason).toBe("adapter_exit");
   });

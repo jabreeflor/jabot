@@ -94,6 +94,8 @@ impl HostSession {
             }
         }
         self.thread_open(ThreadOpenParams {
+            effort: None,
+            permission_mode: None,
             thread_id: Some(thread_id),
             title: bot.name.clone(),
             cwd,

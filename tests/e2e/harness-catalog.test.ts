@@ -107,6 +107,14 @@ describe("harness/list", () => {
     expect(issues).toEqual([]);
 
     const byId = new Map(harnesses.map((card) => [card.id, card]));
+    expect(byId.get("agy")).toMatchObject({
+      command: "agy",
+      args: ["acp", "--stdio"],
+      supportsModels: true,
+      effortLevels: ["low", "medium", "high", "xhigh"],
+      permissionModes: expect.arrayContaining(["auto", "yolo"]),
+    });
+    expect(byId.get("codex")?.models).toContain("gpt-6.2-sol");
     expect(byId.get("claude")).toMatchObject({
       tier: "shipped",
       label: "Claude Code",

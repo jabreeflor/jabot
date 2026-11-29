@@ -588,7 +588,7 @@ fn looks_like_provider_row(line: &str) -> bool {
 /// What a models probe actually printed — never a vendor menu we invented.
 ///
 /// OpenCode prints `provider/model`. Claude / Cursor / ACP listings often
-/// print a bare id (`sonnet`, `claude-sonnet-4-5`). JSON is accepted when the
+/// print a bare id (`sonnet`, `claude-sonnet-5-5`). JSON is accepted when the
 /// CLI or an ACP `session/new` result uses that shape.
 pub fn parse_models(stdout: &str) -> Vec<String> {
     let trimmed = stdout.trim();
@@ -669,7 +669,47 @@ pub fn advertised_models(value: &serde_json::Value) -> Option<Vec<String>> {
     }
 }
 
+pub(super) fn codex_models(probe: &dyn ProbeHost) -> Option<Vec<String>> {
+    let raw = match probe.env("CODEX_HOME") {
+        Some(dir) => probe.read_file(&format!("{dir}/models_cache.json")),
+        None => probe.home_file(".codex/models_cache.json"),
+    }?;
+    let catalog: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let mut models = Vec::new();
+    for row in catalog["models"].as_array()? {
+        if row["visibility"] != "hide" {
+            if let Some(id) = row["slug"].as_str() {
+                push_unique(&mut models, id);
+            }
+        }
+    }
+    (!models.is_empty()).then_some(models)
+}
+
 fn list_models_best_effort(probe: &dyn ProbeHost, descriptor: &HarnessDescriptor) -> Vec<String> {
+    if descriptor.id == "codex" {
+        return codex_models(probe).unwrap_or_default();
+    }
+    if descriptor.id == "pi" {
+        return probe
+            .output("pi", &["--list-models".into()])
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split_whitespace();
+                let provider = fields.next()?;
+                let model = fields.next()?;
+                (provider != "provider" && looks_like_model_id(model))
+                    .then(|| format!("{provider}/{model}"))
+            })
+            .collect();
+    }
+    if !matches!(
+        descriptor.id.as_str(),
+        "claude" | "agy" | "opencode" | "cursor"
+    ) {
+        return Vec::new();
+    }
     for cli in &descriptor.cli {
         if probe.resolve(cli).is_none() {
             continue;
@@ -711,6 +751,7 @@ fn looks_like_model_id(token: &str) -> bool {
 fn looks_like_listing_noise(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
     lower.contains("usage:")
+        || lower.starts_with("fetching available models")
         || lower.starts_with("error")
         || lower.contains("unknown command")
         || lower.contains("available commands")
@@ -1187,6 +1228,28 @@ mod tests {
     }
 
     #[test]
+    fn agy_probes_native_acp_and_reads_tab_delimited_models() {
+        let agy = descriptor("agy");
+        let machine = FakeMachine::with(&["agy"]).printing(
+            "agy models",
+            "Fetching available models...
+gemini-4-neon-high	Gemini 4 Neon (High)",
+        );
+        let report = diagnose(&agy, &machine);
+        assert!(report.ready());
+        assert_eq!(report.launch.unwrap().args, ["acp", "--stdio"]);
+        assert_eq!(report.models, ["gemini-4-neon-high"]);
+        let old = machine.answering("agy acp --help", ProbeRun::Exit(1));
+        assert_eq!(diagnose(&agy, &old).status, HarnessStatus::AdapterOutdated);
+    }
+
+    #[test]
+    fn codex_uses_visible_cache_entries() {
+        let machine=FakeMachine::with(&["codex","codex-acp"]).with_file(".codex/models_cache.json",r#"{"models":[{"slug":"sol","visibility":"list"},{"slug":"hidden","visibility":"hide"}]}"#);
+        assert_eq!(diagnose(&descriptor("codex"), &machine).models, ["sol"]);
+    }
+
+    #[test]
     fn nothing_installed_blames_the_cli_not_the_adapter() {
         let machine = FakeMachine::default();
         let report = diagnose(&descriptor("claude"), &machine);
@@ -1316,10 +1379,10 @@ mod tests {
         let machine = FakeMachine::with(&["opencode"])
             .with_env("ANTHROPIC_API_KEY", "test")
             .printing("opencode auth list", "")
-            .printing("opencode models", "anthropic/claude-sonnet-4-5\n");
+            .printing("opencode models", "anthropic/claude-sonnet-5-5\n");
         let report = diagnose(&descriptor("opencode"), &machine);
         assert_eq!(report.status, HarnessStatus::Ready);
-        assert_eq!(report.models, ["anthropic/claude-sonnet-4-5"]);
+        assert_eq!(report.models, ["anthropic/claude-sonnet-5-5"]);
     }
 
     #[test]
@@ -1719,8 +1782,8 @@ mod tests {
     #[test]
     fn parse_models_keeps_slash_ids_and_accepts_bare_acp_ids() {
         assert_eq!(
-            parse_models("anthropic/claude-sonnet-4-5\n"),
-            ["anthropic/claude-sonnet-4-5"]
+            parse_models("anthropic/claude-sonnet-5-5\n"),
+            ["anthropic/claude-sonnet-5-5"]
         );
         assert_eq!(
             parse_models("sonnet\nopus\nhaiku\n"),

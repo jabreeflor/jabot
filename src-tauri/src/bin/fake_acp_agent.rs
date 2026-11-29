@@ -250,6 +250,10 @@ fn main() {
                     }),
                 );
             }
+            "session/set_mode" => {
+                eprintln!("session_set_mode={}", msg["params"]);
+                reply(&mut stdout, id, serde_json::json!({}));
+            }
             "session/set_model" => {
                 eprintln!("session_set_model={}", msg["params"]);
                 reply(&mut stdout, id, serde_json::json!({}));

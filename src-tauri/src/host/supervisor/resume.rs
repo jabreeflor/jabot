@@ -192,6 +192,7 @@ impl HostSession {
         &mut self,
         thread_id: &str,
         cwd: &str,
+        runtime: &super::super::acp::HarnessRuntime,
     ) -> Result<String, RpcError> {
         let stored = self
             .lifecycle_thread(thread_id)
@@ -206,7 +207,12 @@ impl HostSession {
             });
         if let Some(session_id) = stored {
             match self.restore_session(thread_id, cwd, &session_id) {
-                Ok(Restored::Resumed | Restored::Loaded) => return Ok(session_id),
+                Ok(Restored::Resumed | Restored::Loaded) => {
+                    if let Some(conn) = self.conn_mut(thread_id) {
+                        conn.apply_controls(&session_id, runtime)?;
+                    }
+                    return Ok(session_id);
+                }
                 Ok(Restored::Unsupported(detail)) => {
                     if let Some(detail) = detail {
                         eprintln!("resume of {thread_id} fell back to a new session: {detail}");
@@ -225,36 +231,16 @@ impl HostSession {
         // session: a tool that is not in this array is one the model never
         // sees a schema for.
         let mcp_servers = self.mcp_servers_for_thread(thread_id);
-        let model = self.thread_model(thread_id);
-        let harness_id = self
-            .store
-            .as_ref()
-            .and_then(|store| store.get_thread(thread_id).ok().flatten())
-            .map(|thread| thread.harness_id);
         let conn = self
             .conn_mut(thread_id)
             .ok_or_else(|| RpcError::Internal(format!("no adapter for thread {thread_id}")))?;
-        let session_id = conn.new_session(thread_id, cwd, mcp_servers, model.as_deref())?;
+        let session_id = conn.new_session(thread_id, cwd, mcp_servers, runtime.model.as_deref())?;
+        conn.apply_controls(&session_id, runtime)?;
         let advertised = conn.take_advertised_models();
-        if let Some(harness_id) = harness_id {
-            if !advertised.is_empty() {
-                self.persist_advertised_models(&harness_id, &advertised);
-            }
+        if !advertised.is_empty() {
+            self.persist_advertised_models(&runtime.id, &advertised);
         }
         Ok(session_id)
-    }
-
-    fn thread_model(&self, thread_id: &str) -> Option<String> {
-        let store = self.store.as_ref()?;
-        let thread = store.get_thread(thread_id).ok().flatten()?;
-        serde_json::from_str::<serde_json::Value>(&thread.runtime_json)
-            .ok()
-            .and_then(|runtime| {
-                runtime
-                    .get("model")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_string)
-            })
     }
 
     /// Spawn (if needed), `initialize`, and hand the session back.

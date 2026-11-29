@@ -49,6 +49,11 @@ describe("settings over the host protocol", () => {
     const settings = await client.settings();
 
     // Ten minutes, which is `resurface.md`'s starting point for the backstop.
+    expect(settings.playfulGreetings).toBe(true);
+    expect(settings.harnessDefaults).toEqual({});
+    expect((await client.targets()).targets).toContainEqual(
+      expect.objectContaining({ id: "local", label: "This Mac", online: true }),
+    );
     expect(settings.idleTimeoutMs).toBe(600_000);
     expect(settings.defaultFoldPolicy).toBe("default");
     // Nothing in this test's environment sets the env var, so the control the
@@ -63,6 +68,10 @@ describe("settings over the host protocol", () => {
     const saved = await first.client.saveSettings({
       disabledHarnessIds: ["pi", "custom-engine"],
       idleTimeoutMs: 90_000,
+      playfulGreetings: false,
+      harnessDefaults: { codex: { model: "gpt-6.2-sol", effort: "high" } },
+      optedInHosts: ["studio"],
+      confirmedHosts: ["studio"],
       defaultFoldPolicy: "wait_for_inbox",
     });
     // The whole view comes back, so the pane never merges a patch into a guess.
@@ -81,6 +90,15 @@ describe("settings over the host protocol", () => {
       (await second.client.saveSettings({ disabledHarnessIds: [] }))
         .disabledHarnessIds,
     ).toEqual([]);
+    expect(after.playfulGreetings).toBe(false);
+    expect(after.harnessDefaults?.codex?.effort).toBe("high");
+    expect(after.confirmedHosts).toEqual(["studio"]);
+    expect(
+      (await second.client.saveSettings({ optedInHosts: [] })).confirmedHosts,
+    ).toEqual([]);
+    await expect(
+      second.client.saveSettings({ confirmedHosts: ["studio"] }),
+    ).rejects.toThrow(/opted-in/);
     expect(after.idleTimeoutMs).toBe(90_000);
     expect(after.defaultFoldPolicy).toBe("wait_for_inbox");
   });
@@ -105,6 +123,16 @@ describe("settings over the host protocol", () => {
       }),
     ).rejects.toBeInstanceOf(HostRpcError);
 
+    await expect(
+      client.saveSettings({
+        harnessDefaults: { agy: { permissionMode: "maybe" } },
+        playfulGreetings: false,
+      }),
+    ).rejects.toThrow(/permissionMode/);
+    await expect(
+      client.saveSettings({ harnessDefaults: { codex: { effort: "bogus" } } }),
+    ).rejects.toThrow(/effort/);
+    expect((await client.settings()).playfulGreetings).toBe(true);
     // And nothing was written on the way to being refused.
     expect((await client.settings()).idleTimeoutMs).toBe(600_000);
   });

@@ -289,7 +289,15 @@ impl AcpConnection {
         if let Some(model) = model {
             // Claude: `session/set_model`. OpenCode: `session/set_config`.
             // Older builds answer method-not-found and keep the spawn pin.
-            let _ = self.apply_model(&session_id, model);
+            let applied = self.apply_model(&session_id, model);
+            if !self.advertised_models.is_empty()
+                && result
+                    .pointer("/models/currentModelId")
+                    .and_then(Value::as_str)
+                    != Some(model)
+            {
+                applied?;
+            }
         }
         Ok(session_id)
     }
@@ -329,6 +337,45 @@ impl AcpConnection {
             .unwrap_or_else(|| RpcError::Internal("no model apply method succeeded".into())))
     }
 
+    pub(crate) fn apply_controls(
+        &mut self,
+        session: &str,
+        runtime: &super::HarnessRuntime,
+    ) -> Result<(), RpcError> {
+        if let Some(effort) = runtime.effort.as_deref() {
+            let key = match runtime.id.as_str() {
+                "codex" => "reasoning_effort",
+                "agy" => "thought_level",
+                _ => "effort",
+            };
+            self.set_option(session, key, effort)?;
+        }
+        let mode = match (runtime.id.as_str(), runtime.permission_mode.as_deref()) {
+            ("agy", Some("acceptEdits")) => Some("accept-edits"),
+            ("agy", Some("auto" | "default")) | ("claude", Some(_)) => {
+                runtime.permission_mode.as_deref()
+            }
+            ("codex", Some("yolo")) => Some("full-access"),
+            ("codex", Some("auto")) => Some("auto"),
+            _ => None,
+        };
+        if let Some(mode) = mode {
+            self.request(
+                "session/set_mode",
+                json!({"sessionId":session,"modeId":mode}),
+                Duration::from_secs(5),
+            )?;
+        }
+        Ok(())
+    }
+    fn set_option(&mut self, session: &str, key: &str, value: &str) -> Result<(), RpcError> {
+        self.request(
+            "session/set_config_option",
+            json!({"sessionId":session,"configId":key,"value":value}),
+            Duration::from_secs(5),
+        )
+        .map(|_| ())
+    }
     pub fn take_advertised_models(&mut self) -> Vec<String> {
         std::mem::take(&mut self.advertised_models)
     }

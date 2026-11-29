@@ -29,7 +29,13 @@ export function modelOptions(
   const last = harness.lastModel ?? "";
   const seen = new Set<string>();
   const options: SelectOption[] = [
-    { value: "", label: defaultModelLabel(harness.id) },
+    {
+      value: "",
+      label:
+        last && advertised.length && !advertised.includes(last)
+          ? `${defaultModelLabel(harness.id)} (${last} unavailable)`
+          : defaultModelLabel(harness.id),
+    },
   ];
   for (const id of advertised) {
     if (!id || seen.has(id)) continue;
@@ -45,7 +51,10 @@ export function modelOptions(
   // A live thread's stored pin must stay visible even before Doctor fills
   // the listing, and even if the listing has not caught up yet.
   if (current && !seen.has(current)) {
-    options.push({ value: current, label: current });
+    options.push({
+      value: current,
+      label: advertised.length ? `${current} (unavailable)` : current,
+    });
   }
   return options;
 }

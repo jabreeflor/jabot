@@ -10,6 +10,17 @@ export const HOST_RPC_EVENT = "host-rpc";
 export const NOTIFICATION_ACTIVATED_EVENT = "notification-activated";
 
 export const HOST_HELLO = "host/hello";
+export interface HostTarget {
+  id: string;
+  label: string;
+  local: boolean;
+  online: boolean;
+  optedIn: boolean;
+  confirmed: boolean;
+  dns?: string;
+  ips: string[];
+}
+export const HOST_TARGETS = "host/targets";
 export const HOST_HEALTH = "host/health";
 /**
  * Synthesized by the Vite live bridge (`scripts/dev/host-bridge.ts`) when the
@@ -239,6 +250,8 @@ export interface HealthResult {
 }
 
 export interface RuntimeSpec {
+  effort?: string;
+  permissionMode?: string;
   command: string;
   args?: string[];
   env?: Record<string, string>;
@@ -420,6 +433,8 @@ export interface BranchedFromView {
 
 /** New Chat: the edge into the state machine. Idempotent. */
 export interface ThreadOpenParams {
+  effort?: string;
+  permissionMode?: string;
   threadId?: string;
   title: string;
   cwd: string;
@@ -810,6 +825,9 @@ export type HarnessStatus =
 
 /** A catalog row as a New Chat / crew-editor card. */
 export interface HarnessCardView {
+  models?: string[];
+  effortLevels?: string[];
+  permissionModes?: string[];
   id: string;
   label: string;
   blurb: string;
@@ -1037,7 +1055,16 @@ export interface FolderUpdateParams {
  *
  * Whole rather than partial on the way out, including from `settings/set`, so
  * the renderer never merges a patch into what it thought it had. */
+export interface HarnessDefault {
+  model?: string;
+  effort?: string;
+  permissionMode?: string;
+}
 export interface SettingsView {
+  harnessDefaults?: Record<string, HarnessDefault>;
+  playfulGreetings?: boolean;
+  confirmedHosts?: string[];
+  optedInHosts?: string[];
   disabledHarnessIds?: string[];
   /** The stuck backstop's silence threshold. Always the value in force, so a
       host running under `JABOT_IDLE_TIMEOUT_MS` reports what it is using. */
@@ -1053,6 +1080,10 @@ export interface SettingsView {
 /** A patch: an absent field is "leave it alone", the same reading
     `folder/update` gives its own. */
 export interface SettingsSetParams {
+  harnessDefaults?: Record<string, HarnessDefault>;
+  playfulGreetings?: boolean;
+  confirmedHosts?: string[];
+  optedInHosts?: string[];
   disabledHarnessIds?: string[];
   idleTimeoutMs?: number;
   defaultFoldPolicy?: FoldPolicy;

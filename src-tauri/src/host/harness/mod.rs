@@ -259,7 +259,9 @@ impl HostSession {
     /// Re-read on every call rather than cached: dropping a file in
     /// `custom_harnesses/` and hitting refresh is the whole tier-3 workflow,
     /// and the read is a handful of small files.
-    fn harness_catalog_with_issues(&self) -> (Vec<HarnessDescriptor>, Vec<CatalogIssue>) {
+    pub(crate) fn harness_catalog_with_issues(
+        &self,
+    ) -> (Vec<HarnessDescriptor>, Vec<CatalogIssue>) {
         let mut descriptors = catalog::compiled_in();
         let mut issues = Vec::new();
         if let Some(dir) = self.custom_harness_dir() {
@@ -309,7 +311,16 @@ impl HostSession {
         // `thread/open` can accept.
         self.register_custom_harnesses(&descriptors);
         Ok(HarnessListResult {
-            harnesses: descriptors.iter().map(HarnessDescriptor::card).collect(),
+            harnesses: descriptors
+                .iter()
+                .map(|d| {
+                    let mut card = d.card();
+                    if let Some(models) = self.cached_advertised_models(&d.id) {
+                        card.models = models;
+                    }
+                    card
+                })
+                .collect(),
             issues,
         })
     }
@@ -342,7 +353,11 @@ impl HostSession {
             .zip(diagnoses)
             .map(|(descriptor, diagnosis)| report(descriptor, diagnosis))
             .collect();
-        self.enrich_model_reports(&descriptors, &mut reports);
+        self.enrich_model_reports(
+            &descriptors,
+            &mut reports,
+            params.harness_id.is_some() || params.deep.unwrap_or(false),
+        );
         Ok(HarnessDoctorResult {
             reports,
             issues,
@@ -362,20 +377,37 @@ impl HostSession {
         &self,
         descriptors: &[HarnessDescriptor],
         reports: &mut [HarnessReport],
+        probe_selected: bool,
     ) {
         for (descriptor, report) in descriptors.iter().zip(reports.iter_mut()) {
+            if !report.models.is_empty() {
+                self.persist_advertised_models(&descriptor.id, &report.models);
+            }
             if report.models.is_empty() {
                 if let Some(cached) = self.cached_advertised_models(&descriptor.id) {
                     report.models = cached;
                 }
             }
-            if report.models.is_empty() && report.ready && descriptor.supports_models {
+            if report.models.is_empty()
+                && report.ready
+                && descriptor.supports_models
+                && (probe_selected
+                    || catalog::fallback_models(&descriptor.id).is_empty()
+                    || descriptor.id == "claude")
+            {
                 if let Some(probed) = self.probe_advertised_models(descriptor, report) {
                     self.persist_advertised_models(&descriptor.id, &probed);
                     report.models = probed;
                 }
             }
-            report.last_model = self.last_model_for(&descriptor.id);
+            if report.models.is_empty() {
+                report.models = catalog::fallback_models(&descriptor.id);
+            }
+            let saved = self
+                .harness_default(&descriptor.id)
+                .ok()
+                .and_then(|prefs| prefs.model);
+            report.last_model = saved.or_else(|| self.last_model_for(&descriptor.id));
         }
     }
 
@@ -410,7 +442,12 @@ impl HostSession {
         }
     }
 
-    fn cached_advertised_models(&self, harness_id: &str) -> Option<Vec<String>> {
+    pub(crate) fn cached_advertised_models(&self, harness_id: &str) -> Option<Vec<String>> {
+        if harness_id == "codex" {
+            if let Some(models) = doctor::codex_models(&SystemProbe) {
+                return Some(models);
+            }
+        }
         let store = self.store.as_ref()?;
         let raw = store
             .get_setting(&super::store::advertised_models_key(harness_id))

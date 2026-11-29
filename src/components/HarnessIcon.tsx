@@ -93,6 +93,12 @@ export function HarnessMark({
       return <OpenCodeMark className={className} />;
     case "copilot":
       return <CopilotMark className={className} />;
+    case "agy":
+      return (
+        <Mark className={className}>
+          <path d="M2 18c5-1 5-13 10-13s5 12 10 13v2c-7 0-8-10-10-10S9 20 2 20z" />
+        </Mark>
+      );
     case "gemini":
       return <GeminiMark className={className} />;
     case "aider":
