@@ -110,7 +110,7 @@ pub fn classify(
         launch: launch.cloned(),
         resolved_path: resolved.cloned(),
         elapsed_ms: started.elapsed().as_millis() as u64,
-        models: Vec::new(),
+        models: None,
     };
 
     match probe.output("aider", &["--version".to_string()]) {
@@ -423,7 +423,7 @@ mod tests {
     fn a_config_file_key_counts_as_signed_in() {
         let fake = Fake {
             env: HashMap::new(),
-            config: Some("openai-api-key: sk-from-file\nmodel: gpt-4o\n".into()),
+            config: Some("openai-api-key: sk-from-file\nmodel: gpt-6.2-sol\n".into()),
             ..Fake::ready()
         };
         assert!(ask(&fake).is_none());

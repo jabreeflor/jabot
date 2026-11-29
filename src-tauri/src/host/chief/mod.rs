@@ -256,6 +256,8 @@ impl HostSession {
         let thread_id = format!("code-{}", Uuid::new_v4());
         let thread = self
             .thread_open(ThreadOpenParams {
+                effort: None,
+                permission_mode: None,
                 thread_id: Some(thread_id.clone()),
                 title,
                 cwd: folder

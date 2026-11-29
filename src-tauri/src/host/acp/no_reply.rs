@@ -100,10 +100,36 @@ impl Kind {
     }
 }
 
-fn classify(stderr: &str) -> Option<Kind> {
-    let lower = stderr.to_ascii_lowercase();
-    if matches_any(
-        &lower,
+pub(crate) fn rejects_model(text: &str, pin: &str) -> bool {
+    match classify(text) {
+        Some(kind) => kind == Kind::UnsupportedModel,
+        None => {
+            let pin = pin.to_ascii_lowercase();
+            text.lines().any(|line| {
+                let line = line.to_ascii_lowercase();
+                (line.contains("model") || line.contains(&pin))
+                    && matches_any(
+                        &line,
+                        &[
+                            "is retired",
+                            "has been retired",
+                            "is unavailable",
+                            "is not available",
+                            "is not supported",
+                            "not found",
+                            "not a valid choice",
+                            "not one of",
+                            "invalid choice",
+                        ],
+                    )
+            })
+        }
+    }
+}
+
+pub(crate) fn authentication_error(text: &str) -> bool {
+    matches_any(
+        &text.to_ascii_lowercase(),
         &[
             "not logged in",
             "not authenticated",
@@ -113,6 +139,11 @@ fn classify(stderr: &str) -> Option<Kind> {
             "please run claude",
             "run `claude` once",
             "authentication failed",
+            "authentication required",
+            "unauthenticated",
+            "login required",
+            "log in required",
+            "sign-in required",
             "invalid api key",
             "invalid x-api-key",
             "missing api key",
@@ -121,9 +152,14 @@ fn classify(stderr: &str) -> Option<Kind> {
             "sign in",
             "signin required",
         ],
-    ) {
+    )
+}
+
+fn classify(stderr: &str) -> Option<Kind> {
+    if authentication_error(stderr) {
         return Some(Kind::NotSignedIn);
     }
+    let lower = stderr.to_ascii_lowercase();
     if matches_any(
         &lower,
         &[
@@ -134,6 +170,15 @@ fn classify(stderr: &str) -> Option<Kind> {
             "model is not available",
             "no such model",
             "could not resolve model",
+            "retired model",
+            "model retired",
+            "model unavailable",
+            "model is unavailable",
+            "unavailable model",
+            "unrecognized model",
+            "model rejected",
+            "rejected model",
+            "invalid value for --model",
         ],
     ) {
         return Some(Kind::UnsupportedModel);

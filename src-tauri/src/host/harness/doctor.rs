@@ -119,7 +119,7 @@ pub struct Diagnosis {
     pub resolved_path: Option<PathBuf>,
     pub elapsed_ms: u64,
     /// `provider/model` lines the models probe printed, when it answered.
-    pub models: Vec<String>,
+    pub models: Option<Vec<String>>,
 }
 
 impl Diagnosis {
@@ -153,7 +153,7 @@ pub fn diagnose_all(descriptors: &[HarnessDescriptor], probe: &dyn ProbeHost) ->
                     launch: None,
                     resolved_path: None,
                     elapsed_ms: 0,
-                    models: Vec::new(),
+                    models: None,
                 })
             })
             .collect()
@@ -175,7 +175,7 @@ fn diagnose_with(
                   remedy: Option<String>,
                   launch: Option<Launch>,
                   resolved: Option<PathBuf>,
-                  models: Vec<String>| Diagnosis {
+                  models: Option<Vec<String>>| Diagnosis {
         id: descriptor.id.clone(),
         status,
         detail,
@@ -215,7 +215,7 @@ fn diagnose_with(
             descriptor.install_hint.clone(),
             None,
             None,
-            Vec::new(),
+            None,
         );
     }
 
@@ -252,7 +252,7 @@ fn diagnose_with(
                 descriptor.install_hint.clone(),
                 None,
                 None,
-                Vec::new(),
+                None,
             ),
             None => finish(
                 HarnessStatus::AdapterMissing,
@@ -260,7 +260,7 @@ fn diagnose_with(
                 descriptor.install_hint.clone(),
                 None,
                 None,
-                Vec::new(),
+                None,
             ),
         };
     };
@@ -280,7 +280,7 @@ fn diagnose_with(
                 report.remedy,
                 Some(launch.clone()),
                 Some(path),
-                Vec::new(),
+                None,
             );
         }
         Readiness::Daemon { addr, remedy } => {
@@ -294,7 +294,7 @@ fn diagnose_with(
                     Some(remedy.clone()),
                     Some(launch.clone()),
                     Some(path),
-                    Vec::new(),
+                    None,
                 );
             }
         }
@@ -317,7 +317,7 @@ fn diagnose_with(
                         Some(remedy.clone()),
                         Some(launch.clone()),
                         Some(path),
-                        Vec::new(),
+                        None,
                     );
                 }
                 // A probe we could not run says nothing about the harness. It
@@ -330,7 +330,7 @@ fn diagnose_with(
                         Some(remedy.clone()),
                         Some(launch.clone()),
                         Some(path),
-                        Vec::new(),
+                        None,
                     );
                 }
                 ProbeRun::Failed(err) => {
@@ -340,7 +340,7 @@ fn diagnose_with(
                         Some(remedy.clone()),
                         Some(launch.clone()),
                         Some(path),
-                        Vec::new(),
+                        None,
                     );
                 }
             }
@@ -359,7 +359,7 @@ fn diagnose_with(
                     inspected.remedy,
                     Some(inspected.launch),
                     Some(path),
-                    Vec::new(),
+                    None,
                 );
             }
             return finish(
@@ -368,7 +368,7 @@ fn diagnose_with(
                 None,
                 Some(inspected.launch),
                 Some(path),
-                Vec::new(),
+                None,
             );
         }
         Readiness::Inspect {
@@ -406,10 +406,41 @@ fn diagnose_with(
     } else {
         format!("Ready — {}", path.display())
     };
-    let models = if descriptor.supports_models {
+    let models = if descriptor.id == "agy" {
+        let inventory = probe.run_capture("agy", &["models".into()]);
+        if !matches!(inventory.run, ProbeRun::Exit(0)) {
+            let auth = matches!(inventory.run, ProbeRun::Exit(_))
+                && inventory
+                    .text
+                    .to_ascii_lowercase()
+                    .contains("please sign in");
+            let (status, detail, remedy) = if auth {
+                (
+                    HarnessStatus::LoggedOut,
+                    "Antigravity CLI needs authentication.",
+                    "Run `agy` in a terminal and sign in.",
+                )
+            } else {
+                (
+                    HarnessStatus::Unknown,
+                    "Antigravity CLI could not list models.",
+                    "Run `agy models` in a terminal and retry.",
+                )
+            };
+            return finish(
+                status,
+                detail.into(),
+                Some(remedy.into()),
+                Some(launch.clone()),
+                Some(path),
+                None,
+            );
+        }
+        parse_models(&inventory.stdout)
+    } else if descriptor.supports_models {
         list_models_best_effort(probe, descriptor)
     } else {
-        Vec::new()
+        None
     };
     finish(
         HarnessStatus::Ready,
@@ -428,7 +459,7 @@ fn diagnose_auth_and_models(
         Option<String>,
         Option<Launch>,
         Option<PathBuf>,
-        Vec<String>,
+        Option<Vec<String>>,
     ) -> Diagnosis,
     probe: &dyn ProbeHost,
     descriptor: &HarnessDescriptor,
@@ -462,7 +493,7 @@ fn diagnose_auth_and_models(
                 Some(outdated_remedy.to_string()),
                 Some(launch.clone()),
                 Some(path),
-                Vec::new(),
+                None,
             );
         }
         ProbeRun::TimedOut => {
@@ -472,7 +503,7 @@ fn diagnose_auth_and_models(
                 Some(outdated_remedy.to_string()),
                 Some(launch.clone()),
                 Some(path),
-                Vec::new(),
+                None,
             );
         }
     }
@@ -489,7 +520,7 @@ fn diagnose_auth_and_models(
                 Some(logged_out_remedy.to_string()),
                 Some(launch.clone()),
                 Some(path),
-                Vec::new(),
+                None,
             );
         }
         ProbeRun::Failed(err) => {
@@ -499,7 +530,7 @@ fn diagnose_auth_and_models(
                 Some(logged_out_remedy.to_string()),
                 Some(launch.clone()),
                 Some(path),
-                Vec::new(),
+                None,
             );
         }
     };
@@ -510,16 +541,22 @@ fn diagnose_auth_and_models(
             Some(logged_out_remedy.to_string()),
             Some(launch.clone()),
             Some(path),
-            Vec::new(),
+            None,
         );
     }
 
     let models = probe.run_capture(cli, models_args);
-    let listed = parse_models(&models.stdout);
+    let listed = matches!(models.run, ProbeRun::Exit(0))
+        .then(|| parse_models(&models.stdout))
+        .flatten();
     match models.run {
-        ProbeRun::Exit(0) if !listed.is_empty() => finish(
+        ProbeRun::Exit(0) if listed.as_ref().is_some_and(|ids| !ids.is_empty()) => finish(
             HarnessStatus::Ready,
-            format!("Ready — {} ({} models).", path.display(), listed.len()),
+            format!(
+                "Ready — {} ({} models).",
+                path.display(),
+                listed.as_ref().map_or(0, Vec::len)
+            ),
             None,
             Some(launch.clone()),
             Some(path),
@@ -539,7 +576,7 @@ fn diagnose_auth_and_models(
             Some(model_remedy.to_string()),
             Some(launch.clone()),
             Some(path),
-            Vec::new(),
+            None,
         ),
         ProbeRun::Failed(err) => finish(
             HarnessStatus::Unknown,
@@ -547,7 +584,7 @@ fn diagnose_auth_and_models(
             Some(model_remedy.to_string()),
             Some(launch.clone()),
             Some(path),
-            Vec::new(),
+            None,
         ),
     }
 }
@@ -588,18 +625,12 @@ fn looks_like_provider_row(line: &str) -> bool {
 /// What a models probe actually printed — never a vendor menu we invented.
 ///
 /// OpenCode prints `provider/model`. Claude / Cursor / ACP listings often
-/// print a bare id (`sonnet`, `claude-sonnet-4-5`). JSON is accepted when the
+/// print a bare id (`sonnet`, `claude-sonnet-5-5`). JSON is accepted when the
 /// CLI or an ACP `session/new` result uses that shape.
-pub fn parse_models(stdout: &str) -> Vec<String> {
+pub fn parse_models(stdout: &str) -> Option<Vec<String>> {
     let trimmed = stdout.trim();
     if trimmed.starts_with('[') || trimmed.starts_with('{') {
-        if let Some(from_json) =
-            advertised_models(&serde_json::from_str(trimmed).unwrap_or(serde_json::Value::Null))
-        {
-            if !from_json.is_empty() {
-                return from_json;
-            }
-        }
+        return advertised_models(&serde_json::from_str(trimmed).ok()?);
     }
     let mut models = Vec::new();
     for line in stdout.lines() {
@@ -613,17 +644,19 @@ pub fn parse_models(stdout: &str) -> Vec<String> {
             }
         }
     }
-    models
+    (!models.is_empty()).then_some(models)
 }
 
 /// Models an ACP `session/new` (or similar) result advertised.
 pub fn advertised_models(value: &serde_json::Value) -> Option<Vec<String>> {
     let mut out = Vec::new();
+    let mut explicit_empty = false;
     if let Some(arr) = value
         .get("models")
         .and_then(|models| models.get("availableModels"))
         .and_then(|available| available.as_array())
     {
+        explicit_empty |= arr.is_empty();
         for item in arr {
             if let Some(id) = item.get("modelId").and_then(|v| v.as_str()) {
                 push_unique(&mut out, id);
@@ -637,6 +670,7 @@ pub fn advertised_models(value: &serde_json::Value) -> Option<Vec<String>> {
                 continue;
             }
             if let Some(options) = opt.get("options").and_then(|o| o.as_array()) {
+                explicit_empty |= options.is_empty();
                 for option in options {
                     if let Some(id) = option.get("value").and_then(|v| v.as_str()) {
                         push_unique(&mut out, id);
@@ -646,6 +680,7 @@ pub fn advertised_models(value: &serde_json::Value) -> Option<Vec<String>> {
         }
     }
     if let Some(arr) = value.as_array() {
+        explicit_empty |= arr.is_empty();
         for item in arr {
             match item {
                 serde_json::Value::String(id) => push_unique(&mut out, id),
@@ -662,14 +697,48 @@ pub fn advertised_models(value: &serde_json::Value) -> Option<Vec<String>> {
             }
         }
     }
-    if out.is_empty() {
-        None
-    } else {
-        Some(out)
-    }
+    (explicit_empty || !out.is_empty()).then_some(out)
 }
 
-fn list_models_best_effort(probe: &dyn ProbeHost, descriptor: &HarnessDescriptor) -> Vec<String> {
+pub(super) fn codex_models(probe: &dyn ProbeHost) -> Option<Vec<String>> {
+    let raw = match probe.env("CODEX_HOME") {
+        Some(dir) => probe.read_file(&format!("{dir}/models_cache.json")),
+        None => probe.home_file(".codex/models_cache.json"),
+    }?;
+    let catalog: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let mut models = Vec::new();
+    for row in catalog["models"].as_array()? {
+        if row["visibility"] != "hide" {
+            if let Some(id) = row["slug"].as_str() {
+                push_unique(&mut models, id);
+            }
+        }
+    }
+    Some(models)
+}
+
+fn list_models_best_effort(
+    probe: &dyn ProbeHost,
+    descriptor: &HarnessDescriptor,
+) -> Option<Vec<String>> {
+    if descriptor.id == "pi" {
+        let models: Vec<_> = probe
+            .output("pi", &["--list-models".into()])
+            .ok()?
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split_whitespace();
+                let provider = fields.next()?;
+                let model = fields.next()?;
+                (provider != "provider" && looks_like_model_id(model))
+                    .then(|| format!("{provider}/{model}"))
+            })
+            .collect();
+        return Some(models);
+    }
+    if !matches!(descriptor.id.as_str(), "claude" | "opencode" | "cursor") {
+        return None;
+    }
     for cli in &descriptor.cli {
         if probe.resolve(cli).is_none() {
             continue;
@@ -679,11 +748,11 @@ fn list_models_best_effort(probe: &dyn ProbeHost, descriptor: &HarnessDescriptor
             continue;
         }
         let listed = parse_models(&captured.stdout);
-        if !listed.is_empty() {
+        if listed.is_some() {
             return listed;
         }
     }
-    Vec::new()
+    None
 }
 
 fn extract_model_id(line: &str) -> Option<String> {
@@ -711,6 +780,7 @@ fn looks_like_model_id(token: &str) -> bool {
 fn looks_like_listing_noise(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
     lower.contains("usage:")
+        || lower.starts_with("fetching available models")
         || lower.starts_with("error")
         || lower.contains("unknown command")
         || lower.contains("available commands")
@@ -736,7 +806,7 @@ fn diagnose_cursor(
     let finish = |status: HarnessStatus,
                   detail: String,
                   remedy: Option<String>,
-                  models: Vec<String>| Diagnosis {
+                  models: Option<Vec<String>>| Diagnosis {
         id: descriptor.id.clone(),
         status,
         detail,
@@ -766,7 +836,7 @@ fn diagnose_cursor(
                     "`{cli}` reports {printed} (parsed {parsed}), which is older than JaBot's Cursor Agent floor."
                 ),
                 Some("Update the Cursor Agent CLI (`agent update`) and try again.".into()),
-                Vec::new(),
+                None,
             );
         }
         super::cursor::VersionCheck::Unknown(detail) => {
@@ -774,7 +844,7 @@ fn diagnose_cursor(
                 HarnessStatus::Unknown,
                 detail,
                 Some("Update the Cursor Agent CLI (`agent update`) so `agent --version` and `agent acp` both work.".into()),
-                Vec::new(),
+                None,
             );
         }
         super::cursor::VersionCheck::Ok(version) => Some(version.to_string()),
@@ -791,7 +861,7 @@ fn diagnose_cursor(
                     Some(
                         "Run `agent login`, or export CURSOR_API_KEY (or CURSOR_AUTH_TOKEN) for this process.".into(),
                     ),
-                    Vec::new(),
+                    None,
                 );
             }
             ProbeRun::TimedOut => {
@@ -799,7 +869,7 @@ fn diagnose_cursor(
                     HarnessStatus::Unknown,
                     format!("`{cli} status` did not answer in time."),
                     Some("Run `agent login`, or export CURSOR_API_KEY.".into()),
-                    Vec::new(),
+                    None,
                 );
             }
             ProbeRun::Failed(err) => {
@@ -807,7 +877,7 @@ fn diagnose_cursor(
                     HarnessStatus::Unknown,
                     format!("could not run `{cli} status`: {err}"),
                     Some("Run `agent login`, or export CURSOR_API_KEY.".into()),
-                    Vec::new(),
+                    None,
                 );
             }
         }
@@ -823,7 +893,7 @@ fn diagnose_cursor(
                 Some(
                     "Pick a model in Cursor (`agent models`) or confirm this account has one available.".into(),
                 ),
-                Vec::new(),
+                None,
             );
         }
         ProbeRun::TimedOut => {
@@ -831,7 +901,7 @@ fn diagnose_cursor(
                 HarnessStatus::Unknown,
                 format!("`{cli} models` did not answer in time."),
                 Some("Confirm `agent models` lists a model, then retry.".into()),
-                Vec::new(),
+                None,
             );
         }
         ProbeRun::Failed(err) => {
@@ -839,7 +909,7 @@ fn diagnose_cursor(
                 HarnessStatus::Unknown,
                 format!("could not run `{cli} models`: {err}"),
                 Some("Confirm `agent models` lists a model, then retry.".into()),
-                Vec::new(),
+                None,
             );
         }
     }
@@ -1187,6 +1257,41 @@ mod tests {
     }
 
     #[test]
+    fn agy_probes_native_acp_and_reads_tab_delimited_models() {
+        let agy = descriptor("agy");
+        let machine = FakeMachine::with(&["agy"]).printing(
+            "agy models",
+            "Fetching available models...
+gemini-4-neon-high	Gemini 4 Neon (High)",
+        );
+        let report = diagnose(&agy, &machine);
+        assert!(report.ready());
+        assert_eq!(report.launch.unwrap().args, ["acp", "--stdio"]);
+        assert_eq!(report.models.unwrap(), ["gemini-4-neon-high"]);
+        let clean = FakeMachine::with(&["agy"])
+            .answering("agy models", ProbeRun::Exit(1))
+            .printing(
+                "agy models",
+                "Error: Please sign in to view available models.",
+            );
+        let logged_out = diagnose(&agy, &clean);
+        assert_eq!(logged_out.status, HarnessStatus::LoggedOut);
+        assert!(logged_out.remedy.unwrap().contains("Run `agy`"));
+        assert_eq!(
+            diagnose(&agy, &machine.answering("agy models", ProbeRun::TimedOut)).status,
+            HarnessStatus::Unknown
+        );
+        let old = FakeMachine::with(&["agy"]).answering("agy acp --help", ProbeRun::Exit(1));
+        assert_eq!(diagnose(&agy, &old).status, HarnessStatus::AdapterOutdated);
+    }
+
+    #[test]
+    fn codex_uses_visible_cache_entries() {
+        let machine=FakeMachine::with(&["codex","codex-acp"]).with_file(".codex/models_cache.json",r#"{"models":[{"slug":"sol","visibility":"list"},{"slug":"hidden","visibility":"hide"}]}"#);
+        assert_eq!(codex_models(&machine).unwrap(), ["sol"]);
+    }
+
+    #[test]
     fn nothing_installed_blames_the_cli_not_the_adapter() {
         let machine = FakeMachine::default();
         let report = diagnose(&descriptor("claude"), &machine);
@@ -1316,10 +1421,10 @@ mod tests {
         let machine = FakeMachine::with(&["opencode"])
             .with_env("ANTHROPIC_API_KEY", "test")
             .printing("opencode auth list", "")
-            .printing("opencode models", "anthropic/claude-sonnet-4-5\n");
+            .printing("opencode models", "anthropic/claude-sonnet-5-5\n");
         let report = diagnose(&descriptor("opencode"), &machine);
         assert_eq!(report.status, HarnessStatus::Ready);
-        assert_eq!(report.models, ["anthropic/claude-sonnet-4-5"]);
+        assert_eq!(report.models.unwrap(), ["anthropic/claude-sonnet-5-5"]);
     }
 
     #[test]
@@ -1719,16 +1824,16 @@ mod tests {
     #[test]
     fn parse_models_keeps_slash_ids_and_accepts_bare_acp_ids() {
         assert_eq!(
-            parse_models("anthropic/claude-sonnet-4-5\n"),
-            ["anthropic/claude-sonnet-4-5"]
+            parse_models("anthropic/claude-sonnet-5-5\n").unwrap(),
+            ["anthropic/claude-sonnet-5-5"]
         );
         assert_eq!(
-            parse_models("sonnet\nopus\nhaiku\n"),
+            parse_models("sonnet\nopus\nhaiku\n").unwrap(),
             ["sonnet", "opus", "haiku"]
         );
         assert_eq!(
             parse_models("error: unknown command `models`\nUsage: claude [options]\n"),
-            [] as [&str; 0]
+            None
         );
         let acp = serde_json::json!({
             "models": {
@@ -1747,7 +1852,7 @@ mod tests {
             .printing("claude models", "sonnet\nopus\n");
         let report = diagnose(&descriptor("claude"), &machine);
         assert_eq!(report.status, HarnessStatus::Ready);
-        assert_eq!(report.models, ["sonnet", "opus"]);
+        assert_eq!(report.models.unwrap(), ["sonnet", "opus"]);
     }
 
     #[test]
@@ -1756,7 +1861,7 @@ mod tests {
             .answering("claude models", ProbeRun::Exit(1));
         let report = diagnose(&descriptor("claude"), &machine);
         assert_eq!(report.status, HarnessStatus::Ready);
-        assert!(report.models.is_empty());
+        assert!(report.models.is_none());
     }
 
     #[test]

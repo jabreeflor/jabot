@@ -167,37 +167,57 @@ describe("boot reconciliation", () => {
 });
 
 describe("resume", () => {
-  it("resumes the stored session instead of orphaning the conversation", async () => {
-    const dataDir = ownDataDir();
-    const first = await connected({ dataDir });
-    await openThread(first.client, "t-resume", "resumable");
-    await first.client.prompt({ threadId: "t-resume", content: "hi" });
-    await settle(
-      first.client,
-      "t-resume",
-      (s) => s.latestRun?.state === "succeeded",
-    );
-    await first.host.stop();
+  it.each([
+    ["resumable", "resumed", "resume"],
+    ["loadable", "loaded", "load"],
+  ])(
+    "restores %s sessions and reapplies controls before prompting",
+    async (mode, outcome, verb) => {
+      const dataDir = ownDataDir();
+      const first = await connected({ dataDir });
+      await first.client.openThread({
+        threadId: "t-resume",
+        title: "restore controls",
+        harnessId: "codex",
+        cwd: tmpdir(),
+        runtime: fakeAcpRuntime(mode),
+        permissionMode: "auto",
+        effort: "high",
+      });
+      await first.client.prompt({ threadId: "t-resume", content: "hi" });
+      await settle(
+        first.client,
+        "t-resume",
+        (s) => s.latestRun?.state === "succeeded",
+      );
+      await first.host.stop();
 
-    const second = await connected({ dataDir });
-    const cold = await second.client.threadState({ threadId: "t-resume" });
-    expect(cold.process.connected).toBe(false);
-    expect(cold.process.resumable).toBe(true);
+      const second = await connected({ dataDir });
+      const cold = await second.client.threadState({ threadId: "t-resume" });
+      expect(cold.process.connected).toBe(false);
+      expect(cold.process.resumable).toBe(true);
 
-    const resumed = await second.client.resumeThread({ threadId: "t-resume" });
-    expect(resumed.outcome).toBe("resumed");
-    expect(resumed.acpSessionId).toBe("sess-fake-1");
-    expect(resumed.state.process.connected).toBe(true);
+      const resumed = await second.client.resumeThread({
+        threadId: "t-resume",
+      });
+      expect(resumed.outcome).toBe(outcome);
+      expect(resumed.acpSessionId).toBe("sess-fake-1");
+      expect(resumed.state.process.connected).toBe(true);
 
-    // The adapter's own side of the wire is the only place `session/resume`
-    // and `session/new` are distinguishable, so that is where it is asserted.
-    const log = readFileSync(
-      path.join(dataDir, "adapter-logs", "t-resume.stderr.log"),
-      "utf8",
-    );
-    expect(log).toContain("session_resume=");
-    expect(log).not.toContain("session_new=");
-  });
+      // The adapter's own side of the wire is the only place `session/resume`
+      // and `session/new` are distinguishable, so that is where it is asserted.
+      const log = readFileSync(
+        path.join(dataDir, "adapter-logs", "t-resume.stderr.log"),
+        "utf8",
+      );
+      expect(log).toContain(`session_${verb}=`);
+      expect(log).toContain('"modeId":"agent"');
+      expect(log).toContain('"configId":"reasoning_effort"');
+      expect(log).toContain('"value":"high"');
+      expect(log).not.toContain("session_prompt=");
+      expect(log).not.toContain("session_new=");
+    },
+  );
 
   it("refuses to resume a session whose job has changed", async () => {
     const dataDir = ownDataDir();

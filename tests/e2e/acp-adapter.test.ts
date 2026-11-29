@@ -92,6 +92,253 @@ function waitForAdapterLog(
 }
 
 describe("adapter spawn", () => {
+  it.each([
+    ["auto", "agent"],
+    ["yolo", "agent-full-access"],
+  ])(
+    "applies Codex %s using the advertised mode",
+    async (permissionMode, modeId) => {
+      const { client, host } = await connected({ persistent: true });
+      const thread = await client.openThread({
+        title: "Strict Codex",
+        cwd: tmpdir(),
+        harnessId: "codex",
+        permissionMode,
+        runtime: fakeAcpRuntime("strict-codex"),
+      });
+      expect(
+        (await client.prompt({ threadId: thread.threadId, content: "hi" }))
+          .accepted,
+      ).toBe(true);
+      expect(
+        await host.waitForAdapterLog(thread.threadId, "session_set_mode="),
+      ).toContain(`"modeId":"${modeId}"`);
+    },
+  );
+  it("recovers on first attach when the adapter rejects a retired saved model", async () => {
+    const { client } = await connected({ persistent: true });
+    const model = "gemini-4-neon-high";
+    await client.saveSettings({ harnessDefaults: { agy: { model } } });
+    const params = {
+      title: "Retired pin",
+      cwd: tmpdir(),
+      harnessId: "agy",
+      runtime: fakeAcpRuntime("retired-model"),
+    };
+    const first = await client.openThread(params);
+    expect(first.model).toBe(model);
+    expect(
+      (await client.prompt({ threadId: first.threadId, content: "hi" }))
+        .accepted,
+    ).toBe(true);
+    expect(
+      (await client.threadState({ threadId: first.threadId })).model,
+    ).toBeUndefined();
+    expect(
+      JSON.stringify(
+        (await client.threadTranscript({ threadId: first.threadId })).events,
+      ),
+    ).toContain("model_retired");
+    expect(
+      (await client.listHarnesses()).harnesses.find((h) => h.id === "agy")
+        ?.models,
+    ).toEqual(["replacement", "opus"]);
+    const next = await client.openThread(params);
+    expect(next.model).toBeUndefined();
+    expect(
+      (await client.prompt({ threadId: next.threadId, content: "hi" }))
+        .accepted,
+    ).toBe(true);
+  });
+  it.each([
+    ["agy", "gemini-4-neon-high", "reject-session-model"],
+    ["gemini", "gemini-3.5-flash", "reject-launch-model"],
+    ["gemini", "gemini-3.5-flash", "silent-launch"],
+  ])(
+    "recovers before the first prompt with %s when %s is rejected by %s",
+    async (harnessId, model, mode) => {
+      const { client, host } = await connected({ persistent: true });
+      await client.saveSettings({
+        harnessDefaults: { [harnessId]: { model } },
+      });
+      const options = {
+        title: "Startup recovery",
+        cwd: tmpdir(),
+        harnessId,
+        runtime: fakeAcpRuntime(mode),
+      };
+      for (const first of [true, false]) {
+        const thread = await client.openThread(options);
+        expect(thread.model).toBe(first ? model : undefined);
+        await client.prompt({
+          threadId: thread.threadId,
+          content: "Send this once",
+        });
+        await host.waitFor(
+          (n) =>
+            isUpdate(thread.threadId, "state_update")(n) &&
+            acpOf(n).stopReason === "end_turn",
+        );
+        const events = (
+          await client.threadTranscript({ threadId: thread.threadId })
+        ).events;
+        const matching = (text: string) =>
+          events.filter((event) => JSON.stringify(event).includes(text));
+        expect(matching("model_retired")).toHaveLength(first ? 1 : 0);
+        expect(matching("user_message_chunk")).toHaveLength(1);
+        expect(
+          (await client.threadState({ threadId: thread.threadId })).model,
+        ).toBeUndefined();
+      }
+      expect(
+        (await client.listHarnesses()).harnesses.find((h) => h.id === harnessId)
+          ?.models,
+      ).toEqual(["sonnet", "opus"]);
+    },
+  );
+  it.each([
+    ["gemini", "gemini-3.5-flash", "auth-fail", /not authenticated/],
+    [
+      "gemini",
+      "gemini-3.5-flash",
+      "auth-with-model-warning",
+      /not authenticated/,
+    ],
+    [
+      "agy",
+      "gemini-4-neon-high",
+      "model-with-auth-warning",
+      /unsupported model/,
+    ],
+  ] as const)(
+    "preserves the pin and original error for %s %s with %s",
+    async (harnessId, model, mode, originalError) => {
+      const { client } = await connected({ persistent: true });
+      await client.saveSettings({
+        harnessDefaults: { [harnessId]: { model } },
+      });
+      const t = await client.openThread({
+        harnessId,
+        title: "Login required",
+        cwd: tmpdir(),
+        runtime: fakeAcpRuntime(mode),
+      });
+      await expect(
+        client.prompt({ threadId: t.threadId, content: "hi" }),
+      ).rejects.toThrow(originalError);
+      expect((await client.threadState({ threadId: t.threadId })).model).toBe(
+        model,
+      );
+      expect(
+        (await client.settings()).harnessDefaults?.[harnessId]?.model,
+      ).toBe(model);
+    },
+  );
+
+  it("distinguishes an explicit harness default from an omitted model on the wire", async () => {
+    const { client, host } = await connected({ persistent: true });
+    await client.saveSettings({
+      harnessDefaults: { claude: { model: "sonnet" } },
+    });
+    const params = {
+      title: "Harness default",
+      cwd: tmpdir(),
+      harnessId: "claude",
+      runtime: fakeAcpRuntime(),
+    };
+    expect((await client.openThread(params)).model).toBe("sonnet");
+    const thread = await client.openThread({ ...params, model: "" });
+    expect(thread.model).toBeUndefined();
+    await client.prompt({ threadId: thread.threadId, content: "hi" });
+    const log = await host.waitForAdapterLog(
+      thread.threadId,
+      "session_prompt=",
+    );
+    expect(log).not.toContain('"model":');
+    expect(log).not.toContain("session_set_model=");
+  });
+
+  it("applies saved Codex controls on the wire and allows thread overrides", async () => {
+    const { client, host } = await connected({ persistent: true });
+    await client.saveSettings({
+      harnessDefaults: { codex: { model: "gpt-6.2-sol", effort: "high" } },
+    });
+    const options = {
+      cwd: tmpdir(),
+      title: "Codex",
+      harnessId: "codex",
+      runtime: fakeAcpRuntime(),
+    };
+    expect(
+      (await client.openThread({ ...options, threadId: "defaults" })).model,
+    ).toBe("gpt-6.2-sol");
+    await client.prompt({ threadId: "defaults", content: "hi" });
+    const log = await host.waitForAdapterLog(
+      "defaults",
+      "session_set_config_option=",
+    );
+    expect(log).toContain('"modelId":"gpt-6.2-sol"');
+    expect(log).toContain('"configId":"reasoning_effort"');
+    expect(log).toContain('"value":"high"');
+    expect(
+      (
+        await client.openThread({
+          ...options,
+          threadId: "override",
+          model: "gpt-6.2-astra",
+          effort: "low",
+        })
+      ).model,
+    ).toBe("gpt-6.2-astra");
+    await client.prompt({ threadId: "override", content: "hi" });
+    expect(
+      await host.waitForAdapterLog("override", "session_set_config_option="),
+    ).toContain('"value":"low"');
+  });
+
+  it("streams an Antigravity session and cancels its pending permission", async () => {
+    const { client, host } = await connected({ persistent: true });
+    await client.saveSettings({
+      harnessDefaults: {
+        agy: { permissionMode: "yolo", model: "gemini-4-neon-high" },
+      },
+    });
+    await client.openThread({
+      threadId: "agy-session",
+      title: "Antigravity",
+      cwd: tmpdir(),
+      harnessId: "agy",
+      runtime: fakeAcpRuntime("permission"),
+      permissionMode: "auto",
+      model: "gemini-4-neon-high",
+      effort: "high",
+    });
+    await client.prompt({ threadId: "agy-session", content: "hi" });
+    await host.waitFor(isUpdate("agy-session", "agent_message_chunk"));
+    await host.waitFor(PERMISSION_ASK);
+    await client.cancel({ threadId: "agy-session" });
+    const log = await host.waitForAdapterLog("agy-session", "cancelled");
+    expect(log).toContain('"configId":"thought_level"');
+    expect(log).toContain('"modeId":"auto"');
+    // The fake adapter advertised only sonnet and opus. A subsequent thread
+    // falls back, while Settings retains the original preference for editing.
+    const next = await client.openThread({
+      title: "New catalog",
+      cwd: tmpdir(),
+      harnessId: "agy",
+      runtime: fakeAcpRuntime(),
+    });
+    expect(next.model).toBeUndefined();
+    expect((await client.settings()).harnessDefaults?.agy?.model).toBe(
+      "gemini-4-neon-high",
+    );
+    expect(log).toContain('"modelId":"gemini-4-neon-high"');
+    expect(log).toContain("permission_reply=");
+    expect((await client.deleteThread({ threadId: "agy-session" })).state).toBe(
+      "deleted",
+    );
+  });
+
   it("completes the ACP handshake and accepts the prompt", async () => {
     const { host } = await connected();
 

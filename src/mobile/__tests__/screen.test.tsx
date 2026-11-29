@@ -1,6 +1,6 @@
 //! The approver screen. What it shows, and what it will not show.
 
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -344,26 +344,28 @@ describe("opening a card", () => {
 
     // A replayed frame the hydrate already covered (seq 2), and a genuinely
     // new one (seq 3).
-    for (const listener of watchers) {
-      listener({
-        threadId: "t9",
-        seq: 2,
-        transcriptSeq: 2,
-        acp: {
-          sessionUpdate: "agent_message_chunk",
-          content: { type: "text", text: " (again)" },
-        },
-      });
-      listener({
-        threadId: "t9",
-        seq: 3,
-        transcriptSeq: 3,
-        acp: {
-          sessionUpdate: "agent_message_chunk",
-          content: { type: "text", text: " Doing that now." },
-        },
-      });
-    }
+    await act(async () => {
+      for (const listener of watchers) {
+        listener({
+          threadId: "t9",
+          seq: 2,
+          transcriptSeq: 2,
+          acp: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: " (again)" },
+          },
+        });
+        listener({
+          threadId: "t9",
+          seq: 3,
+          transcriptSeq: 3,
+          acp: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: " Doing that now." },
+          },
+        });
+      }
+    });
 
     // The new chunk landed. A new bubble rather than an append, which is
     // right: the replay carried no open run, so `hydrate` closed the last

@@ -95,6 +95,29 @@ pub fn spawn_adapter(
             }
         }
     }
+    match runtime.id.as_str() {
+        "agy" if runtime.permission_mode.as_deref() == Some("yolo") => {
+            cmd.arg("--dangerously-skip-permissions");
+        }
+        "gemini" if runtime.permission_mode.as_deref() == Some("acceptEdits") => {
+            cmd.args(["--approval-mode", "auto_edit"]);
+        }
+        "gemini" if runtime.permission_mode.as_deref() == Some("yolo") => {
+            cmd.args(["--approval-mode", "yolo"]);
+        }
+        _ => {}
+    }
+    if let Some(model) = runtime.model.as_deref() {
+        match runtime.id.as_str() {
+            "aider" => {
+                cmd.env("AIDER_MODEL", model);
+            }
+            "gemini" | "copilot" | "cursor" => {
+                cmd.args(["--model", model]);
+            }
+            _ => {}
+        }
+    }
     if let Some(cwd) = cwd {
         // Refuse rather than fall through. A child given no `current_dir`
         // inherits the host's, so a thread whose checkout was unmounted or
@@ -142,6 +165,25 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn agy_only_adds_skip_permissions_for_explicit_yolo() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        for (mode, expected) in [
+            (Some("yolo"), "acp --stdio --dangerously-skip-permissions"),
+            (Some("default"), "acp --stdio"),
+            (None, "acp --stdio"),
+        ] {
+            let runtime=HarnessRuntime::from_runtime_json("agy",&serde_json::json!({"command":"sh","args":["-c","echo \"$@\"","agy","acp","--stdio"],"permissionMode":mode}).to_string()).unwrap();
+            let mut child = spawn_adapter(&runtime, None, &dir.path().join("stderr")).unwrap();
+            let mut output = String::new();
+            child.stdout.read_to_string(&mut output).unwrap();
+            assert!(child.child.wait().unwrap().success());
+            assert_eq!(output.trim(), expected);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn kill_group_reaps_grandchild() {
         let dir = tempfile::tempdir().unwrap();
         let pidfile = dir.path().join("grand.pid");
@@ -157,6 +199,8 @@ mod tests {
             env: BTreeMap::new(),
             install_hint: None,
             model: None,
+            effort: None,
+            permission_mode: None,
         };
         let mut spawned = spawn_adapter(&runtime, None, &log_path).unwrap();
         drop(spawned.stdin);
@@ -199,6 +243,8 @@ mod tests {
             env: BTreeMap::from([("HOME".to_string(), "/jabot/from-thread".to_string())]),
             install_hint: None,
             model: None,
+            effort: None,
+            permission_mode: None,
         };
         let mut spawned = spawn_adapter(&runtime, None, &dir.path().join("stderr.log")).unwrap();
         drop(spawned.stdin);
@@ -254,6 +300,8 @@ mod tests {
             env: BTreeMap::new(),
             install_hint: None,
             model: None,
+            effort: None,
+            permission_mode: None,
         };
         let mut spawned = spawn_adapter(&runtime, None, &log_path).unwrap();
         drop(spawned.stdin);
@@ -436,6 +484,8 @@ mod tests {
                 env: BTreeMap::new(),
                 install_hint: None,
                 model: None,
+                effort: None,
+                permission_mode: None,
             }
         }
         #[cfg(not(windows))]
@@ -447,6 +497,8 @@ mod tests {
                 env: BTreeMap::new(),
                 install_hint: None,
                 model: None,
+                effort: None,
+                permission_mode: None,
             }
         }
     }

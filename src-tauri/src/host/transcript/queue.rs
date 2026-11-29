@@ -252,6 +252,8 @@ mod tests {
             .expect("hello");
         session
             .thread_open(ThreadOpenParams {
+                effort: None,
+                permission_mode: None,
                 thread_id: Some("t-queue".into()),
                 title: "Auth migration".into(),
                 cwd: std::env::temp_dir().to_string_lossy().into_owned(),

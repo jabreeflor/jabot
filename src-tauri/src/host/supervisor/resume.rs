@@ -23,7 +23,9 @@
 
 use std::path::Path;
 
-use super::super::acp::Inbound;
+use super::super::acp::no_reply::{authentication_error, rejects_model};
+use super::super::acp::{HarnessRuntime, Inbound};
+use super::super::harness::doctor::advertised_models;
 use super::super::lifecycle::receipt::drift;
 use super::super::protocol::error::RpcError;
 use super::super::protocol::methods::{
@@ -31,6 +33,7 @@ use super::super::protocol::methods::{
 };
 use super::super::store::ThreadRow;
 use super::super::HostSession;
+use serde_json::{json, Value};
 
 /// Whether a stored session could be handed back, and what stops it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -147,7 +150,9 @@ impl HostSession {
             );
         }
 
-        match self.restore_session(&thread_id, &thread.cwd, &session_id)? {
+        let runtime = HarnessRuntime::from_runtime_json(&thread.harness_id, &thread.runtime_json)
+            .map_err(RpcError::InvalidParams)?;
+        match self.restore_session(&thread_id, &thread.cwd, &session_id, &runtime)? {
             Restored::Resumed => self.resume_result(
                 &thread_id,
                 ResumeOutcome::Resumed,
@@ -192,6 +197,7 @@ impl HostSession {
         &mut self,
         thread_id: &str,
         cwd: &str,
+        runtime: &HarnessRuntime,
     ) -> Result<String, RpcError> {
         let stored = self
             .lifecycle_thread(thread_id)
@@ -205,13 +211,16 @@ impl HostSession {
                     .flatten()
             });
         if let Some(session_id) = stored {
-            match self.restore_session(thread_id, cwd, &session_id) {
-                Ok(Restored::Resumed | Restored::Loaded) => return Ok(session_id),
+            match self.restore_session(thread_id, cwd, &session_id, runtime) {
+                Ok(Restored::Resumed | Restored::Loaded) => {
+                    return Ok(session_id);
+                }
                 Ok(Restored::Unsupported(detail)) => {
                     if let Some(detail) = detail {
                         eprintln!("resume of {thread_id} fell back to a new session: {detail}");
                     }
                 }
+                Err(err) if self.conn(thread_id).is_none() => return Err(err),
                 Err(err) => {
                     // The connection is still up — only the restore failed —
                     // so a new session is still reachable and is better than
@@ -225,36 +234,128 @@ impl HostSession {
         // session: a tool that is not in this array is one the model never
         // sees a schema for.
         let mcp_servers = self.mcp_servers_for_thread(thread_id);
-        let model = self.thread_model(thread_id);
-        let harness_id = self
-            .store
-            .as_ref()
-            .and_then(|store| store.get_thread(thread_id).ok().flatten())
-            .map(|thread| thread.harness_id);
         let conn = self
             .conn_mut(thread_id)
             .ok_or_else(|| RpcError::Internal(format!("no adapter for thread {thread_id}")))?;
-        let session_id = conn.new_session(thread_id, cwd, mcp_servers, model.as_deref())?;
-        let advertised = conn.take_advertised_models();
-        if let Some(harness_id) = harness_id {
-            if !advertised.is_empty() {
-                self.persist_advertised_models(&harness_id, &advertised);
+        let mut pin = runtime.model.as_deref();
+        let created = conn.new_session(thread_id, cwd, mcp_servers.clone(), pin);
+        let (session_id, info) = match created {
+            Ok(created) => created,
+            Err(err) => {
+                let Some(rejected) = pin else { return Err(err) };
+                let message = err.to_string();
+                let launch = matches!(runtime.id.as_str(), "gemini" | "copilot" | "cursor");
+                if authentication_error(&message) {
+                    return Err(err);
+                }
+                let stderr = std::fs::read_to_string(&conn.log_path).unwrap_or_default();
+                if authentication_error(&stderr) {
+                    return Err(err);
+                }
+                let rejected_model = rejects_model(&message, rejected)
+                    || (launch && rejects_model(&stderr, rejected));
+                // Some CLIs exit silently during argument parsing. In that case
+                // require the unpinned handshake's inventory to confirm retirement.
+                let silent_exit = launch && stderr.trim().is_empty() && !conn.is_alive();
+                if !rejected_model && !silent_exit {
+                    return Err(err);
+                }
+                self.drop_adapter(thread_id);
+                let mut unpinned = runtime.clone();
+                unpinned.model = None;
+                self.connect_runtime(thread_id, cwd, &unpinned)?;
+                let created = self.conn_mut(thread_id).expect("connected").new_session(
+                    thread_id,
+                    cwd,
+                    mcp_servers,
+                    None,
+                )?;
+                if !rejected_model
+                    && !advertised_models(&created.1)
+                        .is_some_and(|ids| !ids.iter().any(|id| id == rejected))
+                {
+                    return Err(err);
+                }
+                self.clear_retired_model(thread_id, &runtime.id, rejected)?;
+                pin = None;
+                created
+            }
+        };
+        let models = advertised_models(&info);
+        if let Some(models) = &models {
+            self.persist_advertised_models(&runtime.id, models);
+        }
+        if let Some(pin) = pin {
+            let applied = self
+                .conn_mut(thread_id)
+                .expect("attached")
+                .apply_model(&session_id, pin);
+            if let Err(err) = applied {
+                // Older adapters can accept the spawn pin without a live setter.
+                if let Some(models) = models.as_ref().filter(|_| {
+                    info.pointer("/models/currentModelId")
+                        .and_then(Value::as_str)
+                        != Some(pin)
+                }) {
+                    if models.iter().any(|model| model == pin) {
+                        return Err(err);
+                    }
+                    self.clear_retired_model(thread_id, &runtime.id, pin)?;
+                }
             }
         }
+        self.conn_mut(thread_id)
+            .expect("attached")
+            .apply_controls(&session_id, runtime, &info)?;
         Ok(session_id)
     }
 
-    fn thread_model(&self, thread_id: &str) -> Option<String> {
-        let store = self.store.as_ref()?;
-        let thread = store.get_thread(thread_id).ok().flatten()?;
-        serde_json::from_str::<serde_json::Value>(&thread.runtime_json)
-            .ok()
-            .and_then(|runtime| {
-                runtime
-                    .get("model")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_string)
-            })
+    fn clear_retired_model(
+        &mut self,
+        thread_id: &str,
+        harness_id: &str,
+        pin: &str,
+    ) -> Result<(), RpcError> {
+        if let Some(store) = &self.store {
+            if let Some(thread) = store
+                .get_thread(thread_id)
+                .map_err(|err| RpcError::Internal(err.to_string()))?
+            {
+                let mut spec: Value = serde_json::from_str(&thread.runtime_json)
+                    .map_err(|err| RpcError::Internal(err.to_string()))?;
+                if let Some(obj) = spec.as_object_mut() {
+                    obj.remove("model");
+                }
+                store
+                    .set_thread_runtime(thread_id, &spec.to_string())
+                    .map_err(|err| RpcError::Internal(err.to_string()))?;
+            }
+            self.forget_rejected_default(harness_id, pin)?;
+        }
+        let event =
+            json!({"sessionUpdate":"state_update","jabot":{"event":"model_retired","model":pin}});
+        let seq = self.persist_transcript_event(thread_id, "session/update", &event);
+        self.notify_session_update_at(thread_id, event, seq);
+        Ok(())
+    }
+
+    fn apply_restored_controls(
+        &mut self,
+        thread_id: &str,
+        session: &str,
+        runtime: &HarnessRuntime,
+        info: &Value,
+    ) -> Result<(), RpcError> {
+        let conn = self
+            .conn_mut(thread_id)
+            .ok_or_else(|| RpcError::Internal(format!("no adapter for {thread_id}")))?;
+        if let Err(err) = conn.apply_controls(session, runtime, info) {
+            self.drop_adapter(thread_id);
+            self.lifecycle_on_detached(thread_id);
+            return Err(err);
+        }
+        self.lifecycle_on_attached(thread_id);
+        Ok(())
     }
 
     /// Spawn (if needed), `initialize`, and hand the session back.
@@ -263,6 +364,7 @@ impl HostSession {
         thread_id: &str,
         cwd: &str,
         session_id: &str,
+        runtime: &HarnessRuntime,
     ) -> Result<Restored, RpcError> {
         self.ensure_connection(&PromptParams {
             thread_id: thread_id.to_string(),
@@ -288,8 +390,8 @@ impl HostSession {
                 .conn_mut(thread_id)
                 .ok_or_else(|| RpcError::Internal(format!("no adapter for thread {thread_id}")))?;
             match conn.resume_session(thread_id, session_id, cwd, mcp_servers.clone()) {
-                Ok(()) => {
-                    self.lifecycle_on_attached(thread_id);
+                Ok(info) => {
+                    self.apply_restored_controls(thread_id, session_id, runtime, &info)?;
                     return Ok(Restored::Resumed);
                 }
                 // Advertised and then refused. Fall through to load rather
@@ -314,9 +416,9 @@ impl HostSession {
                 .conn_mut(thread_id)
                 .ok_or_else(|| RpcError::Internal(format!("no adapter for thread {thread_id}")))?;
             match conn.load_session(thread_id, session_id, cwd, mcp_servers) {
-                Ok(()) => {
+                Ok(info) => {
                     self.settle_replay(thread_id, replay_wanted);
-                    self.lifecycle_on_attached(thread_id);
+                    self.apply_restored_controls(thread_id, session_id, runtime, &info)?;
                     return Ok(Restored::Loaded);
                 }
                 Err(err) => return Ok(Restored::Unsupported(Some(err.to_string()))),

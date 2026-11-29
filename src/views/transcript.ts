@@ -82,6 +82,8 @@ export interface PlanProgress {
  * alone cannot describe a turn that began before this view existed.
  */
 export interface ThreadStream {
+  /** Re-read the runtime pin when the host falls back during attach. */
+  modelFallbackSeq?: number;
   items: readonly TranscriptItem[];
   plan: PlanProgress | null;
   lastStopReason: string | null;
@@ -505,6 +507,22 @@ function stateUpdate(
   const jabot = asRecord(update.jabot);
   // The host's own note that a queued prompt is never going to be sent. It is
   // the user's text, so it is said out loud rather than dropped in silence.
+  if (jabot?.event === "model_retired") {
+    const closed = closeBubble(stream);
+    return {
+      ...closed,
+      modelFallbackSeq: closed.headSeq,
+      items: [
+        ...closed.items,
+        {
+          kind: "sys",
+          id: nextId(closed),
+          text: `Model ${str(jabot.model) ?? "previously selected"} is unavailable. Using the harness default.`,
+        },
+      ],
+      counter: closed.counter + 1,
+    };
+  }
   if (jabot && str(jabot.event) === "branched_from") {
     const title = str(jabot.title) ?? "another conversation";
     const closed = closeBubble(stream);
