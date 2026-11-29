@@ -204,8 +204,73 @@ export function usePullRequests(
 }
 
 /** `(provider, repo, number)`, which is what the host dedupes linkage on. */
-function prKey(pr: PullRequest): string {
-  return `${pr.provider}:${pr.repo}#${pr.number}`;
+export function prIdentityKey(
+  pr: Pick<PullRequest, "provider" | "repo" | "number">,
+): string {
+  return `${pr.provider.toLowerCase()}:${pr.repo.toLowerCase()}#${pr.number}`;
+}
+
+function normalizePrUrl(url: string): string {
+  return url.trim().replace(/\/+$/, "").toLowerCase();
+}
+
+function normalizePrRepoNumber(raw: string): string | null {
+  const withoutPrefix = raw
+    .trim()
+    .toLowerCase()
+    .replace(/^[a-z0-9_-]+:/, "");
+  const match = /^([^#\s]+)#(\d+)$/.exec(withoutPrefix);
+  return match ? `${match[1]}#${match[2]}` : null;
+}
+
+/**
+ * Resolve a saved Pull Request reference against the live PR list by exact
+ * `id` first, then by stable canonical identity (`url`, `provider:repo#number`,
+ * or `repo#number`).
+ *
+ * Necessary because `pr/mine` rows carry synthetic `provider:repo#number` IDs
+ * until JaBot links the same PR to a session (`thread_prs` DB ID), and vice
+ * versa.
+ */
+export function resolvePullRequest(
+  pullRequests: readonly PullRequest[],
+  ref: {
+    id?: string | null;
+    url?: string | null;
+    label?: string | null;
+  },
+): PullRequest | undefined {
+  const id = ref.id?.trim();
+  if (id) {
+    const exact = pullRequests.find((pr) => pr.id === id);
+    if (exact) return exact;
+  }
+
+  const url = ref.url?.trim();
+  if (url) {
+    const normUrl = normalizePrUrl(url);
+    const byUrl = pullRequests.find(
+      (pr) => pr.url && normalizePrUrl(pr.url) === normUrl,
+    );
+    if (byUrl) return byUrl;
+  }
+
+  const candidateKey = id?.toLowerCase();
+  if (candidateKey) {
+    const byKey = pullRequests.find((pr) => prIdentityKey(pr) === candidateKey);
+    if (byKey) return byKey;
+  }
+
+  const repoNumber =
+    (id ? normalizePrRepoNumber(id) : null) ??
+    (ref.label ? normalizePrRepoNumber(ref.label) : null);
+  if (repoNumber) {
+    return pullRequests.find(
+      (pr) => `${pr.repo.toLowerCase()}#${pr.number}` === repoNumber,
+    );
+  }
+
+  return undefined;
 }
 
 /**
@@ -223,10 +288,11 @@ export function mergeBoards(
   mine: readonly PullRequest[] | null,
 ): PullRequest[] {
   const rows = new Map<string, PullRequest>();
-  for (const pr of linked ?? []) rows.set(prKey(pr), pr);
+  for (const pr of linked ?? []) rows.set(prIdentityKey(pr), pr);
   for (const pr of mine ?? []) {
-    const already = rows.get(prKey(pr));
-    rows.set(prKey(pr), already ? { ...pr, id: already.id } : pr);
+    const key = prIdentityKey(pr);
+    const already = rows.get(key);
+    rows.set(key, already ? { ...pr, id: already.id } : pr);
   }
   return [...rows.values()].sort((a, b) =>
     b.updatedAt.localeCompare(a.updatedAt),

@@ -1527,11 +1527,20 @@ function useHost() {
   const [hostError, setHostError] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(true);
   const [reconnectEpoch, setReconnectEpoch] = useState(0);
+  const [connectAttempt, setConnectAttempt] = useState(0);
   const clientRef = useRef<HostClient | null>(null);
 
   const reconnect = useCallback(async () => {
     const active = clientRef.current;
-    if (!active || typeof active.hello !== "function") return;
+    // If the very first handshake failed (no client installed yet), retry the
+    // initial `connectHost()` flow instead of returning a no-op.
+    if (!active) {
+      setConnecting(true);
+      setHostError(null);
+      setConnectAttempt((n) => n + 1);
+      return;
+    }
+    if (typeof active.hello !== "function") return;
     setConnecting(true);
     setHostError(null);
     try {
@@ -1577,6 +1586,7 @@ function useHost() {
           });
         }
         setHello(result);
+        setHostError(null);
         // Kept so the feature slices can call the host directly. The identity
         // is stable for the life of the connection, which is what lets it be an
         // effect dependency without re-fetching on every render.
@@ -1595,7 +1605,7 @@ function useHost() {
       disconnect?.();
       setClient(null);
     };
-  }, [reconnect]);
+  }, [reconnect, connectAttempt]);
 
   return { client, hello, hostError, connecting, reconnect, reconnectEpoch };
 }

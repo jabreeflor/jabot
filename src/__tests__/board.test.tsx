@@ -21,6 +21,7 @@ import {
   useBoardLinkedThreads,
 } from "../views/board";
 import { PullRequestsView } from "../views/PullRequestsView";
+import { mergeBoards } from "../views/pulls";
 import type {
   BoardCard,
   PullRequest,
@@ -748,6 +749,73 @@ describe("useBoard hook", () => {
     expect(
       screen.getByRole("heading", { name: /Migrate auth to sessions/ }),
     ).toBeInTheDocument();
+  });
+
+  it("keeps a pr/mine Board PR link active when JaBot later links the same PR to a session with a database ID", async () => {
+    const minePr: PullRequest = {
+      id: "github:jabreeflor/jabot-app#23",
+      provider: "github",
+      repo: "jabreeflor/jabot-app",
+      number: 23,
+      url: "https://github.com/jabreeflor/jabot-app/pull/23",
+      title: "Migrate auth to sessions",
+      status: "open",
+      checkState: "passing",
+      reviewState: "review_required",
+      updatedAt: "2026-08-20T14:00:00Z",
+      additions: 214,
+      deletions: 96,
+    };
+    const sessionLinkedPr: PullRequest = {
+      ...minePr,
+      id: "pr-db-42",
+      threadId: "auth",
+      updatedAt: "2026-08-20T13:55:00Z",
+    };
+    // mergeBoards replaces the synthetic pr/mine ID with the database ID while
+    // keeping URL and (provider, repo, number) identical.
+    const mergedPrs = mergeBoards([sessionLinkedPr], [minePr]);
+    expect(mergedPrs).toHaveLength(1);
+    expect(mergedPrs[0].id).toBe("pr-db-42");
+
+    const cardWithMineLink: BoardCard = {
+      id: "card-pr-mine",
+      title: "Ship auth migration",
+      description: "Linked originally from pr/mine",
+      status: "in_review",
+      category: "Dev",
+      priority: "P1",
+      linkedPrId: "github:jabreeflor/jabot-app#23",
+      linkedPrLabel: "jabreeflor/jabot-app#23",
+      linkedPrUrl: "https://github.com/jabreeflor/jabot-app/pull/23",
+      sortOrder: 0,
+      createdAt: "2026-08-20T12:00:00Z",
+      updatedAt: "2026-08-20T12:00:00Z",
+    };
+
+    const props = renderBoard({
+      cards: [cardWithMineLink],
+      pullRequests: mergedPrs,
+    });
+
+    // Link resolves cleanly to the merged DB PR instead of degrading to "PR unavailable".
+    expect(screen.queryByText("PR unavailable")).not.toBeInTheDocument();
+    const prChip = screen.getByRole("button", {
+      name: /jabreeflor\/jabot-app#23/,
+    });
+    await userEvent.click(prChip);
+    expect(props.onOpenPullRequests).toHaveBeenCalledWith("pr-db-42");
+
+    // Opening the edit modal also binds the select to the live DB PR (no unavailable fallback).
+    await userEvent.click(
+      screen.getByRole("button", { name: "Ship auth migration" }),
+    );
+    const editDialog = screen.getByRole("dialog", { name: "Edit board card" });
+    const prSelect = within(editDialog).getByLabelText(
+      "Linked pull request",
+    ) as HTMLSelectElement;
+    expect(prSelect.value).toBe("pr-db-42");
+    expect(within(editDialog).queryByText(/unavailable/)).toBeNull();
   });
 });
 

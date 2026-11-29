@@ -952,6 +952,56 @@ pub fn list_notification_reads(conn: &Connection) -> Result<Vec<String>, StoreEr
     Ok(rows)
 }
 
+/// Apply a bulk `inbox/markRead` batch atomically in a single SQLite
+/// transaction (JAB-012).
+///
+/// Validates every supplied ID before opening the transaction so a rejected
+/// batch writes zero rows, and commits all updates together so a mid-batch
+/// SQLite failure rolls back the entire batch.
+pub fn mark_inbox_reads_batch(
+    conn: &Connection,
+    mark_all: bool,
+    notification_ids: &[&str],
+    event_id: Option<&str>,
+) -> Result<usize, StoreError> {
+    let mut validated_notifs = Vec::with_capacity(notification_ids.len());
+    for id in notification_ids {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            return Err(StoreError::invalid(
+                "notificationIds must not contain empty values",
+            ));
+        }
+        validated_notifs.push(trimmed);
+    }
+    let validated_event = match event_id {
+        Some(id) => {
+            let trimmed = id.trim();
+            if trimmed.is_empty() {
+                return Err(StoreError::invalid("eventId must not be empty"));
+            }
+            Some(trimmed)
+        }
+        None => None,
+    };
+
+    let tx = conn.unchecked_transaction()?;
+    let mut updated = 0usize;
+    if mark_all {
+        updated += mark_all_inbox_read(&tx)?;
+    }
+    for id in validated_notifs {
+        updated += mark_notification_read(&tx, id)?;
+    }
+    if !mark_all {
+        if let Some(id) = validated_event {
+            updated += mark_inbox_event_read(&tx, id)?;
+        }
+    }
+    tx.commit()?;
+    Ok(updated)
+}
+
 /// One receipt per thread; a re-spawn overwrites it because the live session is
 /// the only one a resume can attach to.
 #[allow(clippy::too_many_arguments)]

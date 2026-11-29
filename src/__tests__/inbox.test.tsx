@@ -8,6 +8,11 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { InboxView } from "../views/InboxView";
+import {
+  buildNotificationFeed,
+  scheduleNotificationId,
+  summarizeNotificationFeed,
+} from "../views/notifications";
 import type { InboxCard, PullRequest } from "../components/types";
 import type { NotifyStatusResult, ScheduleView } from "../host";
 
@@ -493,6 +498,234 @@ describe("InboxView (Bell Notification Center)", () => {
     const onRefreshSchedules = vi.fn();
     renderInbox({ schedules: SCHEDULES, onRefreshSchedules });
     expect(onRefreshSchedules).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a read running schedule fire read when its completion event arrives, while surfacing new failures or fires", () => {
+    const runningSchedule: ScheduleView = {
+      ...SCHEDULES[0],
+      recentFires: [
+        {
+          ...SCHEDULES[0].recentFires[0],
+          fireId: "fire-run-1",
+          runId: "run-fire-1",
+          state: "dispatched",
+          detail: "Running morning triage",
+        },
+      ],
+    };
+
+    // 1. Running fire starts unread.
+    const initialFeed = buildNotificationFeed({
+      cards: [],
+      schedules: [runningSchedule],
+    });
+    expect(initialFeed).toHaveLength(1);
+    expect(initialFeed[0].read).toBe(false);
+    expect(summarizeNotificationFeed(initialFeed).unreadTotal).toBe(1);
+
+    // 2. User marks the running fire read via its canonical persisted fire ID.
+    const readIds = new Set(initialFeed[0].readTargetIds);
+    expect(readIds.has(scheduleNotificationId("sched-1", "fire-run-1"))).toBe(
+      true,
+    );
+    const readRunningFeed = buildNotificationFeed({
+      cards: [],
+      schedules: [runningSchedule],
+      readIds,
+    });
+    expect(readRunningFeed[0].read).toBe(true);
+    expect(summarizeNotificationFeed(readRunningFeed).unreadTotal).toBe(0);
+
+    // 3. Fire completes and emits an inbox_events completion card -> stays ONE
+    //    row and stays read (bell stays 0, never flips back to 1).
+    const completedSchedule: ScheduleView = {
+      ...runningSchedule,
+      recentFires: [
+        {
+          ...runningSchedule.recentFires[0],
+          state: "delivered",
+          detail: "Delivered summary to Chief",
+        },
+      ],
+    };
+    const completionCard: InboxCard = {
+      id: "ev-sched-done-1",
+      threadId: "t-digest",
+      runId: "run-fire-1",
+      kind: "done",
+      title: "Morning triage digest finished",
+      summary: "Delivered summary to Chief",
+      createdAt: at(5),
+      payload: {
+        source: "schedule",
+        scheduleId: "sched-1",
+        fireId: "fire-run-1",
+      },
+      source: { type: "bot", name: "Chief", color: "b-teal" },
+    };
+    const completedFeed = buildNotificationFeed({
+      cards: [completionCard],
+      schedules: [completedSchedule],
+      readIds,
+    });
+    expect(completedFeed).toHaveLength(1);
+    expect(completedFeed[0].read).toBe(true);
+    expect(summarizeNotificationFeed(completedFeed).unreadTotal).toBe(0);
+
+    // 4. A genuinely new unread failure on the fire still surfaces as unread,
+    //    and a brand-new fire on the same schedule also surfaces as unread.
+    const failedCard: InboxCard = {
+      id: "ev-sched-fail-1",
+      threadId: "t-digest",
+      runId: "run-fire-1",
+      kind: "failed",
+      title: "Morning triage digest failed",
+      summary: "Upstream timeout",
+      createdAt: at(4),
+      payload: {
+        source: "schedule",
+        scheduleId: "sched-1",
+        fireId: "fire-run-1",
+      },
+      source: { type: "bot", name: "Chief", color: "b-teal" },
+    };
+    const failedFeed = buildNotificationFeed({
+      cards: [failedCard],
+      schedules: [completedSchedule],
+      readIds,
+    });
+    expect(failedFeed).toHaveLength(1);
+    expect(failedFeed[0].read).toBe(false);
+    expect(failedFeed[0].failure).toBe(true);
+    expect(summarizeNotificationFeed(failedFeed).unreadTotal).toBe(1);
+
+    const nextFireSchedule: ScheduleView = {
+      ...completedSchedule,
+      recentFires: [
+        {
+          ...completedSchedule.recentFires[0],
+          fireId: "fire-run-2",
+          runId: "run-fire-2",
+          firedAt: at(1),
+          state: "dispatched",
+        },
+        completedSchedule.recentFires[0],
+      ],
+    };
+    const nextFireFeed = buildNotificationFeed({
+      cards: [completionCard],
+      schedules: [nextFireSchedule],
+      readIds,
+    });
+    expect(nextFireFeed).toHaveLength(2);
+    expect(summarizeNotificationFeed(nextFireFeed).unreadTotal).toBe(1);
+  });
+
+  it("lets current PR state override historical read checks_failed and changes_requested events while keeping them in history", async () => {
+    const cards: InboxCard[] = [
+      {
+        id: "ev-pr-23-failed",
+        threadId: "t-auth",
+        kind: "pr",
+        title: "PR #23 · checks failed",
+        summary: "jabot-app · unit tests failed",
+        createdAt: at(30),
+        readAt: at(25),
+        payload: {
+          event: "checks_failed",
+          prId: "pr-23",
+          repo: "jabot-app",
+          number: 23,
+        },
+        source: { type: "code" },
+      },
+      {
+        id: "ev-pr-24-changes",
+        threadId: "t-ui",
+        kind: "pr",
+        title: "PR #24 · changes requested",
+        summary: "jabot-app · address feedback",
+        createdAt: at(20),
+        readAt: at(15),
+        payload: {
+          event: "changes_requested",
+          prId: "pr-24",
+          repo: "jabot-app",
+          number: 24,
+        },
+        source: { type: "code" },
+      },
+    ];
+    const pullRequests: PullRequest[] = [
+      {
+        ...PRS[0],
+        id: "pr-23",
+        number: 23,
+        status: "open",
+        checkState: "running",
+        reviewState: "review_required",
+      },
+      {
+        ...PRS[0],
+        id: "pr-24",
+        number: 24,
+        url: "https://example.invalid/24",
+        title: "Polish sidebar spacing",
+        status: "open",
+        checkState: "passing",
+        reviewState: "review_required",
+      },
+    ];
+
+    const feed = buildNotificationFeed({ cards, pullRequests });
+    expect(feed).toHaveLength(2);
+    const summary = summarizeNotificationFeed(feed);
+    expect(summary.actionRequiredTotal).toBe(0);
+    expect(summary.unreadTotal).toBe(0);
+    expect(summary.byCategory.action).toBe(0);
+    expect(summary.byCategory.failures).toBe(0);
+    expect(summary.byCategory.prs).toBe(2);
+
+    const pr23 = feed.find((item) => item.prId === "pr-23")!;
+    expect(pr23.failure).toBe(false);
+    expect(pr23.actionRequired).toBe(false);
+    expect(pr23.read).toBe(true);
+    expect(pr23.categories).toEqual(["prs"]);
+    expect(pr23.tag.label).toBe("Checks running");
+
+    const pr24 = feed.find((item) => item.prId === "pr-24")!;
+    expect(pr24.failure).toBe(false);
+    expect(pr24.actionRequired).toBe(false);
+    expect(pr24.read).toBe(true);
+    expect(pr24.categories).toEqual(["prs"]);
+    expect(pr24.tag.label).toBe("Needs review");
+
+    // Passing checks & approved reviews likewise stay quiet in history.
+    const greenFeed = buildNotificationFeed({
+      cards,
+      pullRequests: [
+        { ...pullRequests[0], checkState: "passing", reviewState: "approved" },
+        { ...pullRequests[1], checkState: "passing", reviewState: "approved" },
+      ],
+    });
+    expect(summarizeNotificationFeed(greenFeed).actionRequiredTotal).toBe(0);
+    expect(summarizeNotificationFeed(greenFeed).unreadTotal).toBe(0);
+
+    // UI verification: neither event appears in Action required or Failures,
+    // while both remain visible in Read history under Pull requests.
+    renderInbox({ cards, pullRequests });
+    expect(
+      screen.queryByRole("region", { name: "Action required notifications" }),
+    ).not.toBeInTheDocument();
+    const readRegion = screen.getByRole("region", {
+      name: "Read notifications",
+    });
+    expect(
+      within(readRegion).getByText("PR #23 · checks failed"),
+    ).toBeInTheDocument();
+    expect(
+      within(readRegion).getByText("PR #24 · changes requested"),
+    ).toBeInTheDocument();
   });
 });
 

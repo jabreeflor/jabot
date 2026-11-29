@@ -141,5 +141,15 @@ describe("board cards over the host protocol", () => {
     expect(listed.readIds).toEqual(
       expect.arrayContaining(["schedule:s1:f1", "pr:pr-42"]),
     );
+
+    // Rejected bulk read containing a valid ID followed by a blank ID commits
+    // zero rows to SQLite.
+    await expect(
+      second.client.markInboxRead({
+        notificationIds: ["schedule:atomic:nope", "   "],
+      }),
+    ).rejects.toBeInstanceOf(HostRpcError);
+    const afterReject = await second.client.inbox();
+    expect(afterReject.readIds).not.toContain("schedule:atomic:nope");
   });
 });

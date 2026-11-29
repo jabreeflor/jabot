@@ -301,7 +301,19 @@ export function buildNotificationFeed({
       ...sorted.flatMap((c) => [c.id, ...(c.backingEventIds ?? [])]),
       canonicalFireId,
     ]);
-    const read = sorted.every((c) => Boolean(c.readAt) || readIds.has(c.id));
+    const isCardRead = (c: InboxCard) => Boolean(c.readAt) || readIds.has(c.id);
+    const allCardsRead = sorted.every(isCardRead);
+    const firePersistedRead =
+      canonicalFireId !== undefined && readIds.has(canonicalFireId);
+    // Keep a schedule fire read once its running fire ID was marked read,
+    // unless a genuinely new unread failure or action-required event arrived.
+    const hasUnreadUrgentEvent = sorted.some(
+      (c) =>
+        (ACTION_REQUIRED_KINDS.includes(c.kind) ||
+          FAILURE_KINDS.includes(c.kind)) &&
+        !isCardRead(c),
+    );
+    const read = allCardsRead || (firePersistedRead && !hasUnreadUrgentEvent);
     const tag: Tag = failure
       ? { label: "Schedule failed", tone: "bad" }
       : actionRequired
@@ -349,25 +361,21 @@ export function buildNotificationFeed({
         .map((c) => asString(c.payload?.event))
         .filter((ev): ev is string => Boolean(ev)),
     );
-    const liveClosedOrMerged =
-      matchedPr !== undefined &&
-      (matchedPr.status === "merged" || matchedPr.status === "closed");
     const liveFailing =
       matchedPr?.status === "open" && matchedPr.checkState === "failing";
     const liveChangesRequested =
       matchedPr?.status === "open" &&
       matchedPr.reviewState === "changes_requested";
 
-    const isChecksFailed =
-      !liveClosedOrMerged &&
-      (liveFailing ||
-        (matchedPr?.checkState !== "passing" &&
-          eventSubtypes.has("checks_failed")));
-    const isChangesRequested =
-      !liveClosedOrMerged &&
-      (liveChangesRequested ||
-        (matchedPr?.reviewState !== "approved" &&
-          eventSubtypes.has("changes_requested")));
+    // When the current PR state is known, it is authoritative for active
+    // urgency/failure classification; historical events stay in the feed
+    // without keeping the bell urgent after checks re-run or reviews move on.
+    const isChecksFailed = matchedPr
+      ? liveFailing
+      : eventSubtypes.has("checks_failed");
+    const isChangesRequested = matchedPr
+      ? liveChangesRequested
+      : eventSubtypes.has("changes_requested");
 
     const actionRequired = isChecksFailed || isChangesRequested;
     const failure = isChecksFailed;

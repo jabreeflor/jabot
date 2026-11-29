@@ -32,6 +32,7 @@ import type {
   ThreadSummary,
 } from "../components/types";
 import { BOARD_CATEGORIES, BOARD_COLUMNS, BOARD_PRIORITIES } from "./board";
+import { resolvePullRequest } from "./pulls";
 
 type EditorMode =
   | { open: false }
@@ -124,10 +125,6 @@ export function BoardView({
   const threadById = useMemo(
     () => new Map(threads.map((thread) => [thread.id, thread])),
     [threads],
-  );
-  const prById = useMemo(
-    () => new Map(pullRequests.map((pr) => [pr.id, pr])),
-    [pullRequests],
   );
 
   const filteredCards = useMemo(() => {
@@ -381,13 +378,20 @@ export function BoardView({
                           (deletedThreadIds === undefined ||
                             deletedThreadIds.has(card.linkedThreadId)),
                         );
-                        const linkedPr = card.linkedPrId
-                          ? prById.get(card.linkedPrId)
+                        const hasPrLink = Boolean(
+                          card.linkedPrId ||
+                          card.linkedPrLabel ||
+                          card.linkedPrUrl,
+                        );
+                        const linkedPr = hasPrLink
+                          ? resolvePullRequest(pullRequests, {
+                              id: card.linkedPrId,
+                              url: card.linkedPrUrl,
+                              label: card.linkedPrLabel,
+                            })
                           : undefined;
                         const prUnavailable = Boolean(
-                          (card.linkedPrId || card.linkedPrLabel) &&
-                          !linkedPr &&
-                          !pullsLoading,
+                          hasPrLink && !linkedPr && !pullsLoading,
                         );
                         const tStatus = linkedThread
                           ? threadStatus(linkedThread)
@@ -463,9 +467,7 @@ export function BoardView({
                               </p>
                             )}
 
-                            {(card.linkedThreadId ||
-                              card.linkedPrId ||
-                              card.linkedPrLabel) && (
+                            {(card.linkedThreadId || hasPrLink) && (
                               <div className="board-card-links">
                                 {card.linkedThreadId &&
                                   (linkedThread ? (
@@ -528,7 +530,7 @@ export function BoardView({
                                     </div>
                                   ) : null)}
 
-                                {(card.linkedPrId || card.linkedPrLabel) &&
+                                {hasPrLink &&
                                   (linkedPr ? (
                                     <button
                                       type="button"
@@ -674,7 +676,16 @@ function BoardCardModal({
   const [linkedThreadId, setLinkedThreadId] = useState(
     card?.linkedThreadId ?? "",
   );
-  const [linkedPrId, setLinkedPrId] = useState(card?.linkedPrId ?? "");
+  const initialResolvedPr = card
+    ? resolvePullRequest(pullRequests, {
+        id: card.linkedPrId,
+        url: card.linkedPrUrl,
+        label: card.linkedPrLabel,
+      })
+    : undefined;
+  const [linkedPrId, setLinkedPrId] = useState(
+    initialResolvedPr?.id ?? card?.linkedPrId ?? "",
+  );
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);

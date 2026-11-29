@@ -879,6 +879,15 @@ impl Store {
         overlay::list_notification_reads(&self.conn)
     }
 
+    pub fn mark_inbox_reads_batch(
+        &self,
+        mark_all: bool,
+        notification_ids: &[&str],
+        event_id: Option<&str>,
+    ) -> Result<usize, StoreError> {
+        overlay::mark_inbox_reads_batch(&self.conn, mark_all, notification_ids, event_id)
+    }
+
     pub fn list_board_cards(&self) -> Result<Vec<BoardCardRow>, StoreError> {
         board::list_board_cards(&self.conn)
     }

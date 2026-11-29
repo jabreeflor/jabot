@@ -17,6 +17,7 @@
 
 import { PrWorkspaceView } from "./PrWorkspaceView";
 import { prefetchPrDetail, prTarget } from "./prDetails";
+import { resolvePullRequest } from "./pulls";
 import type { HostClient } from "../host";
 import { useEffect, useState } from "react";
 
@@ -84,7 +85,7 @@ export function PullRequestsView({
 }) {
   const [selected, setSelected] = useState<PullRequest | null>(() =>
     initialPrId
-      ? (pullRequests.find((pr) => pr.id === initialPrId) ?? null)
+      ? (resolvePullRequest(pullRequests, { id: initialPrId }) ?? null)
       : null,
   );
   const [search, setSearch] = useState("");
@@ -96,7 +97,7 @@ export function PullRequestsView({
   // Sync deep-link target whenever `initialPrId` changes or rows finish loading.
   useEffect(() => {
     if (!initialPrId) return;
-    const target = pullRequests.find((pr) => pr.id === initialPrId);
+    const target = resolvePullRequest(pullRequests, { id: initialPrId });
     if (target) setSelected(target);
   }, [initialPrId, pullRequests]);
 
