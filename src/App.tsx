@@ -523,12 +523,27 @@ function AppShell({
         dispatch({ type: "foldThread", threadId, policy });
         return;
       }
+      const sinceEpoch = registered.lifecycleEpoch();
       return fold({ threadId, policy }).then((folded) => {
         // The row is out of the sidebar; do not leave the main pane pointed at
         // a thread the user just sent away. A refused fold keeps them there.
         if (!folded) return;
-        registered.dropThread(threadId, "active");
+        // Folding work that has already finished can resurface synchronously,
+        // either returning a non-folded state directly or emitting
+        // `inbox/resurface` before this RPC resolves. Honor newer host state.
+        if (folded.state === "active" || folded.state === "resurfaced") {
+          registered.upsertThread(threadRowFromState(folded));
+          bumpBoardLinks();
+          return;
+        }
+        const dropped = registered.dropThread(threadId, "active", {
+          ifNotSupersededSince: sinceEpoch,
+        });
+        if (dropped && folded.state === "archived") {
+          registered.upsertThread(threadRowFromState(folded));
+        }
         bumpBoardLinks();
+        if (!dropped) return;
         setSelection((current) =>
           current.view === "thread" && current.threadId === threadId
             ? { view: "inbox" }
@@ -554,12 +569,24 @@ function AppShell({
         dispatch({ type: "archiveThread", threadId });
         return;
       }
+      const sinceEpoch = registered.lifecycleEpoch();
       return archive(threadId).then((archived) => {
         if (!archived) return;
-        registered.dropThread(threadId, "active");
-        registered.upsertThread(threadRowFromState(archived));
+        if (archived.state === "active" || archived.state === "resurfaced") {
+          registered.upsertThread(threadRowFromState(archived));
+          inbox.reload();
+          bumpBoardLinks();
+          return;
+        }
+        const dropped = registered.dropThread(threadId, "active", {
+          ifNotSupersededSince: sinceEpoch,
+        });
+        if (dropped && archived.state === "archived") {
+          registered.upsertThread(threadRowFromState(archived));
+        }
         inbox.reload();
         bumpBoardLinks();
+        if (!dropped) return;
         setSelection((current) =>
           current.view === "thread" && current.threadId === threadId
             ? { view: "inbox" }
@@ -586,10 +613,22 @@ function AppShell({
       setSelection({ view: "thread", threadId });
       return;
     }
+    const sinceEpoch = registered.lifecycleEpoch();
     void reopen(threadId).then((restored) => {
       if (!restored) return;
       const summary = threadRowFromState(restored);
-      registered.dropThread(threadId, "archived");
+      if (restored.state === "archived") {
+        registered.upsertThread(summary);
+        bumpBoardLinks();
+        return;
+      }
+      const dropped = registered.dropThread(threadId, "archived", {
+        ifNotSupersededSince: sinceEpoch,
+      });
+      if (!dropped) {
+        bumpBoardLinks();
+        return;
+      }
       registered.upsertThread(summary);
       // Reconcile the notification snapshot before evaluating conflicting
       // filters so an unarchived thread whose host inbox cards were cleared
@@ -614,12 +653,16 @@ function AppShell({
         dispatch({ type: "deleteThread", threadId });
         return;
       }
+      const sinceEpoch = registered.lifecycleEpoch();
       return remove(threadId).then((deleted) => {
         if (!deleted) return;
         // Only this row goes; its siblings are not re-read into a flicker.
-        registered.dropThread(threadId, "all");
+        const dropped = registered.dropThread(threadId, "all", {
+          ifNotSupersededSince: sinceEpoch,
+        });
         inbox.reload();
         bumpBoardLinks();
+        if (!dropped) return;
         setSelection((current) =>
           current.view === "thread" && current.threadId === threadId
             ? { view: "inbox" }

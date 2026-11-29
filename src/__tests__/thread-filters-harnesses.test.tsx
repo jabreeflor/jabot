@@ -1156,6 +1156,107 @@ describe("JAB-019: participating harnesses on rail rows and thread headers", () 
       );
     });
     expect(result.current.folders?.[0].threads).toHaveLength(0);
+
+    // 5. Notification-before-response epoch guard: capturing `lifecycleEpoch()`
+    // before an RPC skips `dropThread` when a newer authoritative event for
+    // that scope arrived in between, while opposite-scope notifications (like
+    // `archived` during a normal archive) still allow dropping the active row.
+    act(() => {
+      for (const listener of listeners) {
+        listener({
+          jsonrpc: "2.0",
+          method: THREAD_CHANGED,
+          params: {
+            hostId: "local",
+            threadId: "t-reopen",
+            kind: "reopened",
+            folderId: "f-demo",
+          },
+        });
+      }
+    });
+    await waitFor(() => {
+      expect(result.current.folders?.[0].threads.map((t) => t.id)).toEqual([
+        "t-reopen",
+      ]);
+    });
+
+    const beforeNormalArchive = result.current.lifecycleEpoch();
+    act(() => {
+      for (const listener of listeners) {
+        listener({
+          jsonrpc: "2.0",
+          method: THREAD_CHANGED,
+          params: {
+            hostId: "local",
+            threadId: "t-reopen",
+            kind: "archived",
+            folderId: "f-demo",
+          },
+        });
+      }
+    });
+    let dropped = false;
+    act(() => {
+      dropped = result.current.dropThread("t-reopen", "active", {
+        ifNotSupersededSince: beforeNormalArchive,
+      });
+    });
+    expect(dropped).toBe(true);
+    expect(result.current.folders?.[0].threads).toHaveLength(0);
+
+    // Restore row, then verify an intervening `reopened` DOES supersede.
+    act(() => {
+      for (const listener of listeners) {
+        listener({
+          jsonrpc: "2.0",
+          method: THREAD_CHANGED,
+          params: {
+            hostId: "local",
+            threadId: "t-reopen",
+            kind: "reopened",
+            folderId: "f-demo",
+          },
+        });
+      }
+    });
+    await waitFor(() => {
+      expect(result.current.folders?.[0].threads.map((t) => t.id)).toEqual([
+        "t-reopen",
+      ]);
+    });
+
+    const beforeRacedArchive = result.current.lifecycleEpoch();
+    const listCallsBeforeRaced = vi.mocked(client.listFolders).mock.calls
+      .length;
+    act(() => {
+      for (const listener of listeners) {
+        listener({
+          jsonrpc: "2.0",
+          method: THREAD_CHANGED,
+          params: {
+            hostId: "local",
+            threadId: "t-reopen",
+            kind: "reopened",
+            folderId: "f-demo",
+          },
+        });
+      }
+    });
+    act(() => {
+      dropped = result.current.dropThread("t-reopen", "active", {
+        ifNotSupersededSince: beforeRacedArchive,
+      });
+    });
+    expect(dropped).toBe(false);
+    await waitFor(() => {
+      expect(vi.mocked(client.listFolders).mock.calls.length).toBeGreaterThan(
+        listCallsBeforeRaced,
+      );
+      expect(result.current.folders?.[0].threads.map((t) => t.id)).toEqual([
+        "t-reopen",
+      ]);
+    });
   });
 });
 

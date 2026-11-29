@@ -13,7 +13,7 @@
  * answering `folder/list` *with* the deleted thread, the way a slow host
  * would mid-round-trip, and the row must still be gone.
  */
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -21,7 +21,9 @@ import App from "../App";
 import {
   connectHost,
   HostRpcError,
+  INBOX_RESURFACE,
   RPC_ERROR,
+  THREAD_CHANGED,
   type BotView,
   type CrewListResult,
   type FolderListResult,
@@ -31,6 +33,7 @@ import {
   type HostClient,
   type InboxEventView,
   type InboxListResult,
+  type JsonRpcNotification,
   type PendingPermissionView,
   type ThreadStateResult,
 } from "../host";
@@ -165,12 +168,22 @@ describe("context menus on host-owned rows", () => {
   const inbox = vi.fn<() => Promise<InboxListResult>>();
   const markThreadRead = vi.fn();
   const renameThread = vi.fn();
+  const fold = vi.fn();
   const archiveThread = vi.fn();
   const reopenThread = vi.fn();
   const deleteThread = vi.fn();
   const pinBot = vi.fn();
   const replacePinnedBot = vi.fn();
   const markBotRead = vi.fn();
+  let notificationListeners: Array<(n: JsonRpcNotification) => void>;
+
+  function emitNotification(notification: JsonRpcNotification) {
+    act(() => {
+      for (const listener of [...notificationListeners]) {
+        listener(notification);
+      }
+    });
+  }
 
   function client(): HostClient {
     return {
@@ -183,13 +196,19 @@ describe("context menus on host-owned rows", () => {
       inbox,
       markThreadRead,
       renameThread,
+      fold,
       archiveThread,
       reopenThread,
       deleteThread,
       pinBot,
       replacePinnedBot,
       markBotRead,
-      onNotification: vi.fn(() => () => {}),
+      onNotification: vi.fn((fn: (n: JsonRpcNotification) => void) => {
+        notificationListeners.push(fn);
+        return () => {
+          notificationListeners = notificationListeners.filter((l) => l !== fn);
+        };
+      }),
       threadTranscript: vi.fn(async () => ({
         threadId: "t-auth",
         headSeq: 0,
@@ -238,12 +257,14 @@ describe("context menus on host-owned rows", () => {
     threadBots = undefined;
     asks = [];
     readIds = new Set();
+    notificationListeners = [];
     for (const fn of [
       listFolders,
       listCrew,
       inbox,
       markThreadRead,
       renameThread,
+      fold,
       archiveThread,
       reopenThread,
       deleteThread,
@@ -299,6 +320,16 @@ describe("context menus on host-owned rows", () => {
           t.threadId === threadId ? { ...t, title } : t,
         );
         return stateOf(threadId, title);
+      },
+    );
+    fold.mockImplementation(
+      async ({ threadId }: { threadId: string; policy?: string }) => {
+        const found = threads.find((t) => t.threadId === threadId);
+        threads = threads.filter((t) => t.threadId !== threadId);
+        return {
+          ...stateOf(threadId, found?.title ?? threadId),
+          state: "folded",
+        };
       },
     );
     archiveThread.mockImplementation(
@@ -1107,6 +1138,179 @@ describe("context menus on host-owned rows", () => {
       expect(restored).not.toHaveAccessibleName(/unread/);
       expect(restored.querySelector(".unread-dot")).toBeNull();
     });
+  });
+
+  it("keeps the row visible when thread/changed(reopened) arrives before thread/archive resolves", async () => {
+    let resolveArchive!: (value: ThreadStateResult) => void;
+    archiveThread.mockImplementation(
+      () =>
+        new Promise<ThreadStateResult>((resolve) => {
+          resolveArchive = resolve;
+        }),
+    );
+
+    await renderApp();
+
+    await userEvent.pointer({
+      keys: "[MouseRight]",
+      target: row(/Docs pass/),
+    });
+    await userEvent.click(screen.getByRole("menuitem", { name: "Archive" }));
+
+    await waitFor(() => {
+      expect(archiveThread).toHaveBeenCalledWith({ threadId: "t-docs" });
+    }, SETTLE);
+
+    // Desktop IPC emits `thread/changed(reopened)` BEFORE the local
+    // `thread/archive` response returns; host `folder/list` keeps `t-docs`
+    // active and does not move it to `archivedThreads`.
+    emitNotification({
+      jsonrpc: "2.0",
+      method: THREAD_CHANGED,
+      params: {
+        hostId: "host-1",
+        threadId: "t-docs",
+        kind: "reopened",
+        folderId: "f-jabot",
+      },
+    });
+
+    const listCallsBeforeResolve = listFolders.mock.calls.length;
+    await act(async () => {
+      resolveArchive({
+        ...stateOf("t-docs", "Docs pass"),
+        state: "archived",
+        unread: 0,
+      });
+    });
+
+    await waitFor(() => {
+      expect(listFolders.mock.calls.length).toBeGreaterThan(
+        listCallsBeforeResolve,
+      );
+      const docsRow = screen.getByRole("button", { name: /Docs pass/ });
+      expect(docsRow).toBeVisible();
+      expect(docsRow).not.toHaveClass("leaving");
+    }, SETTLE);
+
+    // A stale archived copy must not have been upserted either.
+    await userEvent.click(screen.getByRole("button", { name: "Filters" }));
+    const bar = screen.getByRole("region", { name: "Thread filters" });
+    await userEvent.click(
+      within(bar).getByRole("button", { name: /Archived/ }),
+    );
+    expect(
+      screen.queryByRole("button", { name: /Docs pass/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps the row visible when inbox/resurface arrives before thread/fold resolves", async () => {
+    threads = [
+      thread("t-auth", "Auth migration", "grok"),
+      { ...thread("t-docs", "Docs pass"), state: "active" },
+    ];
+    let resolveFold!: (value: ThreadStateResult) => void;
+    fold.mockImplementation(
+      () =>
+        new Promise<ThreadStateResult>((resolve) => {
+          resolveFold = resolve;
+        }),
+    );
+
+    await renderApp();
+
+    await userEvent.pointer({
+      keys: "[MouseRight]",
+      target: row(/Docs pass/),
+    });
+    await userEvent.click(
+      screen.getByRole("menuitem", { name: "Disappear until done" }),
+    );
+
+    await waitFor(() => {
+      expect(fold).toHaveBeenCalledWith({ threadId: "t-docs" });
+    }, SETTLE);
+
+    // Folding finished work resurfaces synchronously and Desktop IPC delivers
+    // `inbox/resurface` (and `thread/changed(folded)`) BEFORE `thread/fold`
+    // resolves. The next `folder/list` includes the resurfaced row.
+    threads = threads.map((t) =>
+      t.threadId === "t-docs" ? { ...t, state: "resurfaced" } : t,
+    );
+    emitNotification({
+      jsonrpc: "2.0",
+      method: INBOX_RESURFACE,
+      params: {
+        hostId: "host-1",
+        threadId: "t-docs",
+        seq: 1,
+        reason: "done",
+      },
+    });
+    emitNotification({
+      jsonrpc: "2.0",
+      method: THREAD_CHANGED,
+      params: {
+        hostId: "host-1",
+        threadId: "t-docs",
+        kind: "folded",
+        folderId: "f-jabot",
+      },
+    });
+
+    const listCallsBeforeResolve = listFolders.mock.calls.length;
+    await act(async () => {
+      resolveFold({
+        ...stateOf("t-docs", "Docs pass"),
+        state: "folded",
+      });
+    });
+
+    await waitFor(() => {
+      expect(listFolders.mock.calls.length).toBeGreaterThan(
+        listCallsBeforeResolve,
+      );
+      const docsRow = screen.getByRole("button", { name: /Docs pass/ });
+      expect(docsRow).toBeVisible();
+      expect(docsRow).not.toHaveClass("leaving");
+    }, SETTLE);
+  });
+
+  it("keeps the row visible when thread/fold resolves directly with a resurfaced state", async () => {
+    threads = [
+      thread("t-auth", "Auth migration", "grok"),
+      { ...thread("t-docs", "Docs pass"), state: "active" },
+    ];
+    fold.mockImplementation(async ({ threadId }: { threadId: string }) => {
+      threads = threads.map((t) =>
+        t.threadId === threadId ? { ...t, state: "resurfaced" } : t,
+      );
+      return {
+        ...stateOf(threadId, "Docs pass"),
+        state: "resurfaced",
+      };
+    });
+
+    await renderApp();
+
+    const listCallsBeforeFold = listFolders.mock.calls.length;
+    await userEvent.pointer({
+      keys: "[MouseRight]",
+      target: row(/Docs pass/),
+    });
+    await userEvent.click(
+      screen.getByRole("menuitem", { name: "Disappear until done" }),
+    );
+
+    await waitFor(() => {
+      expect(fold).toHaveBeenCalledWith({ threadId: "t-docs" });
+      expect(listFolders.mock.calls.length).toBeGreaterThan(
+        listCallsBeforeFold,
+      );
+      const docsRow = screen.getByRole("button", { name: /Docs pass/ });
+      expect(docsRow).toBeVisible();
+      expect(docsRow).not.toHaveClass("leaving");
+    }, SETTLE);
   });
 });
 

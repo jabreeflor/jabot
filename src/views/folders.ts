@@ -114,6 +114,16 @@ export function allThreads(
 
 export type DropScope = "active" | "archived" | "all";
 
+export interface DropThreadOptions {
+  /**
+   * Monotonic lifecycle epoch captured before issuing the RPC that motivates
+   * this drop. If an authoritative host notification (or local upsert) for the
+   * dropped scope arrived after `ifNotSupersededSince`, that scope is skipped
+   * so stale RPC responses cannot suppress newer host state.
+   */
+  ifNotSupersededSince?: number;
+}
+
 export interface RegisteredFolders {
   /** `null` until the host answers; `[]` means nothing is registered yet. */
   folders: FolderWithThreads[] | null;
@@ -143,13 +153,22 @@ export interface RegisteredFolders {
   /** `thread/rename` (JAB-003). Resolves with the title the host stored, or
       throws its refusal so the rename card can stay open and say why. */
   rename: (threadId: string, title: string) => Promise<string>;
+  /** Current monotonic lifecycle epoch. Capture before starting a lifecycle
+      RPC and pass as `ifNotSupersededSince` to `dropThread` so notifications
+      delivered before the RPC response resolves are never clobbered. */
+  lifecycleEpoch: () => number;
   /** Immediately place a newly created or reopened thread into the sidebar
       ahead of the next `folder/list` round trip (JAB-017). */
   upsertThread: (thread: ThreadSummary) => void;
   /** Take a thread off the sidebar now, ahead of the re-list — a deleted,
       archived or folded row must not reappear for the length of a round
-      trip (JAB-005). Siblings are untouched. */
-  dropThread: (threadId: string, scope?: DropScope) => void;
+      trip (JAB-005). Siblings are untouched. Returns `true` when at least one
+      requested scope was dropped, or `false` if superseded by a newer event. */
+  dropThread: (
+    threadId: string,
+    scope?: DropScope,
+    options?: DropThreadOptions,
+  ) => boolean;
 }
 
 export function useFolders(client: HostClient | null): RegisteredFolders {
@@ -167,6 +186,16 @@ export function useFolders(client: HostClient | null): RegisteredFolders {
   // suppresses stale active copies without hiding it from the Archived list.
   const droppedActive = useRef(new Set<string>());
   const droppedArchived = useRef(new Set<string>());
+  // Monotonic sequence number for authoritative lifecycle notifications and
+  // upserts, recorded per thread and per bucket (active vs archived) so a
+  // notification emitted BEFORE an RPC response resolves (e.g. Desktop IPC
+  // delivering `reopened` or `inbox/resurface` before `thread/archive` or
+  // `thread/fold` returns) supersedes the stale post-RPC `dropThread`.
+  const lifecycleSeq = useRef(0);
+  const activeEventEpoch = useRef(new Map<string, number>());
+  const archivedEventEpoch = useRef(new Map<string, number>());
+
+  const lifecycleEpoch = useCallback(() => lifecycleSeq.current, []);
 
   useEffect(() => {
     if (!client) return;
@@ -219,6 +248,12 @@ export function useFolders(client: HostClient | null): RegisteredFolders {
             notification.params,
             droppedActive.current,
             droppedArchived.current,
+            activeEventEpoch.current,
+            archivedEventEpoch.current,
+            () => {
+              lifecycleSeq.current += 1;
+              return lifecycleSeq.current;
+            },
           );
           reload();
         }
@@ -274,6 +309,8 @@ export function useFolders(client: HostClient | null): RegisteredFolders {
   const upsertThread = useCallback((thread: ThreadSummary) => {
     if (thread.state === "archived") {
       droppedArchived.current.delete(thread.id);
+      lifecycleSeq.current += 1;
+      archivedEventEpoch.current.set(thread.id, lifecycleSeq.current);
       setArchivedThreads((rows) => [
         thread,
         ...rows.filter((row) => row.id !== thread.id),
@@ -281,6 +318,8 @@ export function useFolders(client: HostClient | null): RegisteredFolders {
       return;
     }
     droppedActive.current.delete(thread.id);
+    lifecycleSeq.current += 1;
+    activeEventEpoch.current.set(thread.id, lifecycleSeq.current);
     setArchivedThreads((rows) => rows.filter((row) => row.id !== thread.id));
     if (thread.folderId) {
       setFolders((rows) => {
@@ -311,18 +350,35 @@ export function useFolders(client: HostClient | null): RegisteredFolders {
   }, []);
 
   const dropThread = useCallback(
-    (threadId: string, scope: DropScope = "all") => {
+    (
+      threadId: string,
+      scope: DropScope = "all",
+      options?: DropThreadOptions,
+    ): boolean => {
+      const since = options?.ifNotSupersededSince;
+      let dropped = false;
       if (scope === "active" || scope === "all") {
-        droppedActive.current.add(threadId);
-        setFolders((rows) => removeThread(rows, threadId));
-        setUnfolderedThreads((rows) =>
-          rows.filter((row) => row.id !== threadId),
-        );
+        const latestActive = activeEventEpoch.current.get(threadId) ?? 0;
+        if (since === undefined || latestActive <= since) {
+          droppedActive.current.add(threadId);
+          setFolders((rows) => removeThread(rows, threadId));
+          setUnfolderedThreads((rows) =>
+            rows.filter((row) => row.id !== threadId),
+          );
+          dropped = true;
+        }
       }
       if (scope === "archived" || scope === "all") {
-        droppedArchived.current.add(threadId);
-        setArchivedThreads((rows) => rows.filter((row) => row.id !== threadId));
+        const latestArchived = archivedEventEpoch.current.get(threadId) ?? 0;
+        if (since === undefined || latestArchived <= since) {
+          droppedArchived.current.add(threadId);
+          setArchivedThreads((rows) =>
+            rows.filter((row) => row.id !== threadId),
+          );
+          dropped = true;
+        }
       }
+      return dropped;
     },
     [],
   );
@@ -336,6 +392,7 @@ export function useFolders(client: HostClient | null): RegisteredFolders {
     register,
     update,
     rename,
+    lifecycleEpoch,
     upsertThread,
     dropThread,
   };
@@ -347,17 +404,25 @@ export function useFolders(client: HostClient | null): RegisteredFolders {
  * If a thread is locally dropped (e.g. archived or folded) and then reopened
  * or resurfaced by the host before an intermediate `folder/list` snapshot
  * omitting it was observed, the drop guard would otherwise suppress the fresh
- * active row returned by the subsequent reload.
+ * active row returned by the subsequent reload. Recording the monotonic event
+ * epoch per thread and bucket also guards the reverse ordering where Desktop
+ * IPC delivers the notification *before* the fold/archive RPC resolves.
  */
 function reconcileDroppedOnNotification(
   method: string,
   params: unknown,
   droppedActive: Set<string>,
   droppedArchived: Set<string>,
+  activeEventEpoch: Map<string, number>,
+  archivedEventEpoch: Map<string, number>,
+  nextEpoch: () => number,
 ): void {
   if (method === INBOX_RESURFACE) {
     const threadId = (params as { threadId?: string } | undefined)?.threadId;
-    if (threadId) droppedActive.delete(threadId);
+    if (threadId) {
+      droppedActive.delete(threadId);
+      activeEventEpoch.set(threadId, nextEpoch());
+    }
     return;
   }
   if (method !== THREAD_CHANGED) return;
@@ -377,8 +442,10 @@ function reconcileDroppedOnNotification(
     state === "waiting"
   ) {
     droppedActive.delete(threadId);
+    activeEventEpoch.set(threadId, nextEpoch());
   } else if (kind === "archived" || state === "archived") {
     droppedArchived.delete(threadId);
+    archivedEventEpoch.set(threadId, nextEpoch());
   }
 }
 
