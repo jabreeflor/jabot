@@ -352,34 +352,11 @@ export function LiveChatView({
   const [openError, setOpenError] = useState<string | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
     standingThreadIdRef.current = null;
     setStandingThread(null);
+    setRefreshEpoch(0);
     setOpenError(null);
-  }, [client, bot.id]);
-
-  // Refresh the standing thread header live if a host-side handoff or receipt
-  // changes its participating harnesses while this chat is open (JAB-019).
-  useEffect(() => {
-    if (typeof client.onNotification !== "function") return;
-    try {
-      return client.onNotification((notification) => {
-        if (notification.method !== THREAD_CHANGED) return;
-        const params = notification.params as ThreadChangedParams | undefined;
-        if (
-          params?.botId === bot.id ||
-          (standingThreadIdRef.current !== null &&
-            params?.threadId === standingThreadIdRef.current)
-        ) {
-          setRefreshEpoch((n) => n + 1);
-        }
-      });
-    } catch {
-      return;
-    }
-  }, [client, bot.id]);
-
-  useEffect(() => {
-    let cancelled = false;
     (async () => client.botThread({ botId: bot.id }))()
       .then((thread) => {
         if (!cancelled) {
@@ -399,6 +376,56 @@ export function LiveChatView({
         if (!cancelled) {
           setOpenError(hostErrorText(err));
         }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, bot.id]);
+
+  // Refresh the standing thread header live via read-only `thread/state` if a
+  // host-side handoff or receipt changes its participating harnesses while this
+  // chat is open (JAB-019). Never re-call `crew/thread` here: on the host,
+  // `crew/thread` reopens an archived standing thread back to `active`.
+  useEffect(() => {
+    if (typeof client.onNotification !== "function") return;
+    try {
+      return client.onNotification((notification) => {
+        if (notification.method !== THREAD_CHANGED) return;
+        const params = notification.params as ThreadChangedParams | undefined;
+        if (
+          standingThreadIdRef.current !== null &&
+          params?.threadId === standingThreadIdRef.current
+        ) {
+          setRefreshEpoch((n) => n + 1);
+        }
+      });
+    } catch {
+      return;
+    }
+  }, [client, bot.id]);
+
+  useEffect(() => {
+    if (refreshEpoch === 0) return;
+    const activeThreadId = standingThreadIdRef.current;
+    if (!activeThreadId || typeof client.threadState !== "function") return;
+    let cancelled = false;
+    (async () => client.threadState({ threadId: activeThreadId }))()
+      .then((thread) => {
+        if (!cancelled) {
+          setStandingThread((prev) =>
+            prev && prev.threadId === thread.threadId
+              ? {
+                  threadId: thread.threadId,
+                  harnessId: thread.harnessId,
+                  harnesses: thread.harnesses,
+                }
+              : prev,
+          );
+        }
+      })
+      .catch(() => {
+        // Deliberately silent on background metadata refresh: keep the last
+        // known standing thread rather than interrupting the open chat.
       });
     return () => {
       cancelled = true;

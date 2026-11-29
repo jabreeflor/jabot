@@ -38,6 +38,7 @@ import type {
   ThreadSummary,
 } from "../components/types";
 import {
+  INBOX_RESURFACE,
   THREAD_CHANGED,
   type FolderListResult,
   type HostClient,
@@ -659,6 +660,7 @@ describe("JAB-019: participating harnesses on rail rows and thread headers", () 
     };
     const client = {
       botThread: vi.fn(async () => currentThread),
+      threadState: vi.fn(async () => currentThread),
       threadTranscript: vi.fn(async () => ({
         threadId: "bot-chief",
         headSeq: 0,
@@ -687,13 +689,16 @@ describe("JAB-019: participating harnesses on rail rows and thread headers", () 
     await waitFor(() => {
       expect(screen.getByText("Fake ACP")).toBeInTheDocument();
     });
+    expect(client.botThread).toHaveBeenCalledTimes(1);
+    expect(client.threadState).not.toHaveBeenCalled();
     expect(screen.queryByText("Codex")).not.toBeInTheDocument();
     expect(
       screen.queryByRole("group", { name: /Participating harnesses/ }),
     ).not.toBeInTheDocument();
 
     // When a host-side handoff later adds Claude to Chief's standing thread
-    // and emits thread/changed, the open header refreshes live without reload.
+    // and emits thread/changed, the open header refreshes live via read-only
+    // thread/state without re-calling crew/thread.
     currentThread = {
       ...currentThread,
       harnesses: ["fake-acp", "claude"],
@@ -720,7 +725,100 @@ describe("JAB-019: participating harnesses on rail rows and thread headers", () 
       expect(within(group).getByText("Fake ACP")).toBeInTheDocument();
       expect(within(group).getByText("Claude Code")).toBeInTheDocument();
     });
+    expect(client.threadState).toHaveBeenCalledWith({ threadId: "bot-chief" });
+    expect(client.botThread).toHaveBeenCalledTimes(1);
     expect(screen.queryByText("Codex")).not.toBeInTheDocument();
+  });
+
+  it("keeps Chief's standing thread archived when archived while LiveChatView is mounted", async () => {
+    const listeners: Array<(n: JsonRpcNotification) => void> = [];
+    let hostState: ThreadStateResult["state"] = "active";
+    const makeThread = (): ThreadStateResult => ({
+      threadId: "bot-chief",
+      title: "Chief",
+      state: hostState,
+      foldPolicy: "default",
+      cwd: "/tmp/chief",
+      harnessId: "claude",
+      harnesses: ["claude"],
+      botId: "chief",
+      process: {
+        connected: false,
+        acpState: "idle",
+        pendingPermissions: 0,
+        resumable: false,
+      },
+      runs: [],
+      unread: 0,
+    });
+
+    // Mirror the real host contract (standing.rs): `crew/thread` reopens an
+    // archived standing thread back to `active`, whereas `thread/state` is
+    // strictly read-only.
+    const botThread = vi.fn(async () => {
+      if (hostState === "archived") {
+        hostState = "active";
+      }
+      return makeThread();
+    });
+    const threadState = vi.fn(async () => makeThread());
+
+    const client = {
+      botThread,
+      threadState,
+      threadTranscript: vi.fn(async () => ({
+        threadId: "bot-chief",
+        headSeq: 0,
+        events: [],
+        truncated: false,
+        queued: [],
+      })),
+      pendingPermissions: vi.fn(async () => ({ requests: [] })),
+      pendingInteractions: vi.fn(async () => ({ requests: [] })),
+      onNotification: vi.fn((fn: (n: JsonRpcNotification) => void) => {
+        listeners.push(fn);
+        return () => {};
+      }),
+    } as unknown as HostClient;
+
+    render(
+      <LiveChatView
+        client={client}
+        bot={BOTS[0]}
+        bots={BOTS}
+        harnesses={HARNESSES}
+        host={HOST}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(botThread).toHaveBeenCalledTimes(1);
+    });
+    expect(hostState).toBe("active");
+
+    // Archive Chief's standing thread while LiveChatView remains mounted.
+    hostState = "archived";
+    act(() => {
+      for (const listener of listeners) {
+        listener({
+          jsonrpc: "2.0",
+          method: THREAD_CHANGED,
+          params: {
+            hostId: "local",
+            threadId: "bot-chief",
+            kind: "archived",
+            botId: "chief",
+          },
+        });
+      }
+    });
+
+    await waitFor(() => {
+      expect(threadState).toHaveBeenCalledWith({ threadId: "bot-chief" });
+    });
+    // Read-only refresh never calls crew/thread, so the standing thread stays archived.
+    expect(botThread).toHaveBeenCalledTimes(1);
+    expect(hostState).toBe("archived");
   });
 
   it("refreshes open side rail folders and open thread headers on host thread/changed notifications", async () => {
@@ -867,6 +965,197 @@ describe("JAB-019: participating harnesses on rail rows and thread headers", () 
         }),
       ).toBeInTheDocument();
     });
+  });
+
+  it("clears dropped guards on authoritative reopen, resurface, and archive events", async () => {
+    const listeners: Array<(n: JsonRpcNotification) => void> = [];
+    const folderThread = {
+      threadId: "t-reopen",
+      folderId: "f-demo",
+      botId: "code",
+      botIds: ["code"],
+      harnessId: "claude",
+      harnesses: ["claude"],
+      title: "Reopen me",
+      state: "active" as const,
+      foldPolicy: "default" as const,
+    };
+    const unfolderedThread = {
+      threadId: "t-fold",
+      botId: "chief",
+      botIds: ["chief"],
+      harnessId: "codex",
+      harnesses: ["codex"],
+      title: "Resurface me",
+      state: "active" as const,
+      foldPolicy: "default" as const,
+    };
+    const archivedThread = {
+      threadId: "t-arch",
+      folderId: "f-demo",
+      botId: "code",
+      botIds: ["code"],
+      harnessId: "claude",
+      harnesses: ["claude"],
+      title: "Re-archive me",
+      state: "archived" as const,
+      foldPolicy: "default" as const,
+    };
+
+    let folderResponse: FolderListResult = {
+      folders: [
+        {
+          folderId: "f-demo",
+          name: "demo",
+          path: "/tmp/demo",
+          cwd: "/tmp/demo",
+          isGit: true,
+          filesToCopy: [],
+          sortOrder: 0,
+          threads: [folderThread],
+        },
+      ],
+      unfolderedThreads: [unfolderedThread],
+      archivedThreads: [archivedThread],
+    };
+
+    const client = {
+      listFolders: vi.fn(async () => folderResponse),
+      onNotification: vi.fn((fn: (n: JsonRpcNotification) => void) => {
+        listeners.push(fn);
+        return () => {};
+      }),
+    } as unknown as HostClient;
+
+    const { result } = renderHook(() => useFolders(client));
+    await waitFor(() => {
+      expect(result.current.folders?.[0].threads.map((t) => t.id)).toEqual([
+        "t-reopen",
+      ]);
+      expect(result.current.unfolderedThreads.map((t) => t.id)).toEqual([
+        "t-fold",
+      ]);
+      expect(result.current.archivedThreads.map((t) => t.id)).toEqual([
+        "t-arch",
+      ]);
+    });
+
+    // 1. Local drop (e.g. archive/fold) followed by host reopen BEFORE any
+    // intermediate folder/list omitting `t-reopen` is observed.
+    act(() => {
+      result.current.dropThread("t-reopen", "active");
+    });
+    expect(result.current.folders?.[0].threads).toHaveLength(0);
+
+    act(() => {
+      for (const listener of listeners) {
+        listener({
+          jsonrpc: "2.0",
+          method: THREAD_CHANGED,
+          params: {
+            hostId: "local",
+            threadId: "t-reopen",
+            kind: "reopened",
+            folderId: "f-demo",
+          },
+        });
+      }
+    });
+
+    await waitFor(() => {
+      expect(result.current.folders?.[0].threads.map((t) => t.id)).toEqual([
+        "t-reopen",
+      ]);
+    });
+
+    // 2. Local fold drop followed by INBOX_RESURFACE before an intermediate
+    // folded folder/list snapshot is observed.
+    act(() => {
+      result.current.dropThread("t-fold", "active");
+    });
+    expect(result.current.unfolderedThreads).toHaveLength(0);
+
+    folderResponse = {
+      ...folderResponse,
+      unfolderedThreads: [{ ...unfolderedThread, state: "resurfaced" }],
+    };
+    act(() => {
+      for (const listener of listeners) {
+        listener({
+          jsonrpc: "2.0",
+          method: INBOX_RESURFACE,
+          params: {
+            hostId: "local",
+            threadId: "t-fold",
+            seq: 1,
+            reason: "done",
+          },
+        });
+      }
+    });
+
+    await waitFor(() => {
+      expect(result.current.unfolderedThreads.map((t) => t.id)).toEqual([
+        "t-fold",
+      ]);
+      expect(result.current.unfolderedThreads[0]?.state).toBe("resurfaced");
+    });
+
+    // 3. Symmetric archived guard: local drop from archived followed by host
+    // re-archive before an intermediate snapshot without it is observed.
+    act(() => {
+      result.current.dropThread("t-arch", "archived");
+    });
+    expect(result.current.archivedThreads).toHaveLength(0);
+
+    act(() => {
+      for (const listener of listeners) {
+        listener({
+          jsonrpc: "2.0",
+          method: THREAD_CHANGED,
+          params: {
+            hostId: "local",
+            threadId: "t-arch",
+            kind: "archived",
+            folderId: "f-demo",
+          },
+        });
+      }
+    });
+
+    await waitFor(() => {
+      expect(result.current.archivedThreads.map((t) => t.id)).toEqual([
+        "t-arch",
+      ]);
+    });
+
+    // 4. Removal lifecycle events (e.g. folded) must NOT clear the active drop
+    // guard while a stale folder/list still lists the dropped row.
+    act(() => {
+      result.current.dropThread("t-reopen", "active");
+    });
+    const listCallsBeforeFold = vi.mocked(client.listFolders).mock.calls.length;
+    act(() => {
+      for (const listener of listeners) {
+        listener({
+          jsonrpc: "2.0",
+          method: THREAD_CHANGED,
+          params: {
+            hostId: "local",
+            threadId: "t-reopen",
+            kind: "folded",
+            folderId: "f-demo",
+          },
+        });
+      }
+    });
+
+    await waitFor(() => {
+      expect(vi.mocked(client.listFolders).mock.calls.length).toBeGreaterThan(
+        listCallsBeforeFold,
+      );
+    });
+    expect(result.current.folders?.[0].threads).toHaveLength(0);
   });
 });
 

@@ -153,5 +153,21 @@ describe("folderless threads, archived listing, and participating harnesses", ()
       afterReopen.unfolderedThreads?.map((t) => t.threadId).sort(),
     ).toEqual(["t-quick-e2e", branched.threadId].sort());
     expect(afterReopen.archivedThreads ?? []).toHaveLength(0);
+
+    // 7. Archiving Chief's standing thread emits thread/changed(archived), and
+    // a read-only thread/state refresh leaves it archived (never reopens it).
+    await second.client.archiveThread({ threadId: standing.threadId });
+    await vi.waitFor(() => {
+      expect(reopenedEvents).toContainEqual(
+        expect.objectContaining({
+          threadId: standing.threadId,
+          kind: "archived",
+        }),
+      );
+    });
+    const standingAfterArchive = await second.client.threadState({
+      threadId: standing.threadId,
+    });
+    expect(standingAfterArchive.state).toBe("archived");
   });
 });

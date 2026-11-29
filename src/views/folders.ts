@@ -214,6 +214,12 @@ export function useFolders(client: HostClient | null): RegisteredFolders {
           notification.method === THREAD_CHANGED ||
           notification.method === INBOX_RESURFACE
         ) {
+          reconcileDroppedOnNotification(
+            notification.method,
+            notification.params,
+            droppedActive.current,
+            droppedArchived.current,
+          );
           reload();
         }
       });
@@ -333,6 +339,47 @@ export function useFolders(client: HostClient | null): RegisteredFolders {
     upsertThread,
     dropThread,
   };
+}
+
+/**
+ * Reconcile optimistic drop guards with authoritative host lifecycle events.
+ *
+ * If a thread is locally dropped (e.g. archived or folded) and then reopened
+ * or resurfaced by the host before an intermediate `folder/list` snapshot
+ * omitting it was observed, the drop guard would otherwise suppress the fresh
+ * active row returned by the subsequent reload.
+ */
+function reconcileDroppedOnNotification(
+  method: string,
+  params: unknown,
+  droppedActive: Set<string>,
+  droppedArchived: Set<string>,
+): void {
+  if (method === INBOX_RESURFACE) {
+    const threadId = (params as { threadId?: string } | undefined)?.threadId;
+    if (threadId) droppedActive.delete(threadId);
+    return;
+  }
+  if (method !== THREAD_CHANGED) return;
+  const change = params as
+    (ThreadChangedParams & { state?: string }) | undefined;
+  const threadId = change?.threadId;
+  if (!threadId) return;
+  const kind = change.kind?.toLowerCase();
+  const state = change.state?.toLowerCase();
+  if (
+    kind === "reopened" ||
+    kind === "opened" ||
+    kind === "resurfaced" ||
+    kind === "unarchived" ||
+    state === "active" ||
+    state === "resurfaced" ||
+    state === "waiting"
+  ) {
+    droppedActive.delete(threadId);
+  } else if (kind === "archived" || state === "archived") {
+    droppedArchived.delete(threadId);
+  }
 }
 
 /**
