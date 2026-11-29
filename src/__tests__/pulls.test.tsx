@@ -8,7 +8,13 @@
  * the poll cannot reach GitHub: the rows are linkage, they needed no
  * credential, and they must not disappear because a token did.
  */
-import { render, renderHook, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { PullRequestsView } from "../views/PullRequestsView";
@@ -314,5 +320,44 @@ describe("what the board asks the host for", () => {
     expect(result.current.pullRequests?.map((pr) => pr.number)).toEqual([
       23, 7,
     ]);
+    // GitHub answered as somebody, so that somebody wrote these.
+    expect(
+      result.current.pullRequests?.find((pr) => pr.number === 7),
+    ).toMatchObject({ author: "octocat", mine: true });
+  });
+
+  it("does not call an empty linked board an answer while GitHub is asked", async () => {
+    let answer: (value: unknown) => void = () => {};
+    const listPullRequests = vi.fn(async () => ({ pullRequests: [] }));
+    const myPullRequests = vi.fn(
+      () => new Promise((resolve) => (answer = resolve)),
+    );
+    const client = {
+      listPullRequests,
+      myPullRequests,
+    } as unknown as HostClient;
+    const { result } = renderHook(() => usePullRequests(client, true));
+
+    await waitFor(() => expect(listPullRequests).toHaveBeenCalled());
+    await waitFor(() => expect(myPullRequests).toHaveBeenCalled());
+    expect(result.current.pullRequests).toBeNull();
+
+    await act(async () => {
+      answer({ account: "octocat", pullRequests: [] });
+    });
+    expect(result.current.pullRequests).toEqual([]);
+  });
+
+  it("settles on a failed GitHub answer instead of loading forever", async () => {
+    const client = {
+      listPullRequests: vi.fn(async () => ({ pullRequests: [] })),
+      myPullRequests: vi.fn(async () => {
+        throw new Error("boom");
+      }),
+    } as unknown as HostClient;
+    const { result } = renderHook(() => usePullRequests(client, true));
+
+    await waitFor(() => expect(result.current.error).toBe("boom"));
+    expect(result.current.pullRequests).toEqual([]);
   });
 });

@@ -73,6 +73,9 @@ export function usePullRequests(
 ): PullRequests {
   const [linked, setLinked] = useState<PullRequest[] | null>(null);
   const [mine, setMine] = useState<PullRequest[] | null>(null);
+  /** `pr/mine` has answered — with rows, with "unreachable", or with an
+      error — since the login last changed. */
+  const [mineSettled, setMineSettled] = useState(false);
   const [account, setAccount] = useState<string | null>(null);
   const [unavailable, setUnavailable] = useState<PrUnavailable | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -111,22 +114,25 @@ export function usePullRequests(
       // else's account.
       setMine(null);
       setAccount(null);
+      setMineSettled(false);
       return;
     }
     let cancelled = false;
     (async () => client.myPullRequests())()
       .then((answer) => {
         if (cancelled) return;
+        setMineSettled(true);
         setAccount(answer.account ?? null);
         if (answer.unavailable) {
           setUnavailable(answer.unavailable);
           return;
         }
-        setMine(answer.pullRequests.map(mineRow));
+        setMine(answer.pullRequests.map((pr) => mineRow(pr, answer.account)));
         setUnavailable(null);
       })
       .catch((err: unknown) => {
         if (cancelled) return;
+        setMineSettled(true);
         setError(err instanceof Error ? err.message : String(err));
       });
     return () => {
@@ -165,7 +171,7 @@ export function usePullRequests(
         setUnavailable(own.unavailable);
         return;
       }
-      setMine(own.pullRequests.map(mineRow));
+      setMine(own.pullRequests.map((pr) => mineRow(pr, own.account)));
     } catch (err: unknown) {
       // A refresh that could not reach GitHub is not an error frame — this is
       // a genuine RPC failure, and the board stays as it was.
@@ -173,9 +179,19 @@ export function usePullRequests(
     }
   }, [client, signedIn]);
 
+  // Signed in, an empty linked board is not yet an answer: most of what this
+  // person has open comes from `pr/mine`, which takes a GitHub round trip.
+  // Saying "No pull requests here" in that gap is a claim nobody has checked,
+  // so the board stays "not answered" — placeholder rows — until it lands.
+  // Linked rows, when there are some, are drawn straight away.
+  const waitingForMine =
+    signedIn && !mineSettled && mine === null && (linked?.length ?? 0) === 0;
   const pullRequests = useMemo(
-    () => (linked === null && mine === null ? null : mergeBoards(linked, mine)),
-    [linked, mine],
+    () =>
+      (linked === null && mine === null) || waitingForMine
+        ? null
+        : mergeBoards(linked, mine),
+    [linked, mine, waitingForMine],
   );
 
   // Reading what the host has already fetched, not fetching.
@@ -226,7 +242,17 @@ export function mergeBoards(
   for (const pr of linked ?? []) rows.set(prKey(pr), pr);
   for (const pr of mine ?? []) {
     const already = rows.get(prKey(pr));
-    rows.set(prKey(pr), already ? { ...pr, id: already.id } : pr);
+    rows.set(
+      prKey(pr),
+      already
+        ? {
+            ...pr,
+            id: already.id,
+            threadId: pr.threadId ?? already.threadId,
+            threadTitle: pr.threadTitle ?? already.threadTitle,
+          }
+        : pr,
+    );
   }
   return [...rows.values()].sort((a, b) =>
     b.updatedAt.localeCompare(a.updatedAt),
@@ -256,6 +282,8 @@ export function prRow(pr: PullRequestView): PullRequest {
     filesChanged: pr.changedFiles || undefined,
     summary: summarize(facts),
     detail: detail(facts),
+    reviewState: pr.reviewState,
+    threadTitle: pr.threadTitle || undefined,
   };
 }
 
@@ -268,7 +296,10 @@ export function prRow(pr: PullRequestView): PullRequest {
  * most of these were written somewhere else, so `threadId` is absent and the
  * card offers no "Reopen thread" rather than a button that goes nowhere.
  */
-export function mineRow(pr: GithubPullRequestView): PullRequest {
+export function mineRow(
+  pr: GithubPullRequestView,
+  author?: string | null,
+): PullRequest {
   const facts = factsOf(pr, true);
   return {
     id: pr.id,
@@ -288,6 +319,12 @@ export function mineRow(pr: GithubPullRequestView): PullRequest {
     filesChanged: pr.changedFiles || undefined,
     summary: summarize(facts),
     detail: detail(facts),
+    reviewState: pr.reviewState,
+    threadTitle: pr.threadTitle || undefined,
+    // `pr/mine` is authorship resolved from the token, so whoever GitHub
+    // answered as wrote every one of these.
+    author: author ?? undefined,
+    mine: true,
   };
 }
 
