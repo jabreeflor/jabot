@@ -817,6 +817,139 @@ describe("useBoard hook", () => {
     expect(prSelect.value).toBe("pr-db-42");
     expect(within(editDialog).queryByText(/unavailable/)).toBeNull();
   });
+
+  it("keeps a newly selected pr/mine PR identity across refresh before save without falling back to the card's previous PR", async () => {
+    const pr23: PullRequest = {
+      id: "pr-23",
+      threadId: "auth",
+      provider: "github",
+      repo: "jabreeflor/jabot-app",
+      number: 23,
+      url: "https://github.com/jabreeflor/jabot-app/pull/23",
+      title: "Migrate auth to sessions",
+      status: "open",
+      checkState: "passing",
+      updatedAt: "2026-08-20T13:52:00Z",
+      additions: 214,
+      deletions: 96,
+    };
+    const pr24Mine: PullRequest = {
+      id: "github:jabreeflor/jabot-app#24",
+      provider: "github",
+      repo: "jabreeflor/jabot-app",
+      number: 24,
+      url: "https://github.com/jabreeflor/jabot-app/pull/24",
+      title: "Harden board persistence",
+      status: "open",
+      checkState: "passing",
+      updatedAt: "2026-08-20T14:00:00Z",
+      additions: 80,
+      deletions: 12,
+    };
+    const pr24Db: PullRequest = {
+      ...pr24Mine,
+      id: "pr-db-24",
+      threadId: "board-thread",
+      updatedAt: "2026-08-20T14:05:00Z",
+    };
+
+    const cardLinkedTo23: BoardCard = {
+      id: "card-auth",
+      title: "Finish session auth migration",
+      description: "Currently linked to PR #23",
+      status: "in_progress",
+      category: "Dev",
+      priority: "P1",
+      linkedPrId: "pr-23",
+      linkedPrLabel: "jabreeflor/jabot-app#23",
+      linkedPrUrl: "https://github.com/jabreeflor/jabot-app/pull/23",
+      sortOrder: 0,
+      createdAt: "2026-08-20T12:00:00Z",
+      updatedAt: "2026-08-20T12:00:00Z",
+    };
+
+    const onUpdate = vi.fn(async () => undefined);
+    const baseProps = {
+      cards: [cardLinkedTo23],
+      threads: THREADS,
+      onCreate: vi.fn(async () => undefined),
+      onUpdate,
+      onMove: vi.fn(async () => undefined),
+      onDelete: vi.fn(async () => undefined),
+      onOpenThread: vi.fn(),
+      onOpenPullRequests: vi.fn(),
+    };
+
+    const { rerender } = render(
+      <BoardView {...baseProps} pullRequests={[pr23, pr24Mine]} />,
+    );
+
+    // Open edit modal on the card linked to PR #23 and select PR #24 (pr/mine ID).
+    await userEvent.click(
+      screen.getByRole("button", { name: "Finish session auth migration" }),
+    );
+    const editDialog = screen.getByRole("dialog", { name: "Edit board card" });
+    const prSelect = within(editDialog).getByLabelText(
+      "Linked pull request",
+    ) as HTMLSelectElement;
+    expect(prSelect.value).toBe("pr-23");
+
+    await userEvent.selectOptions(prSelect, "github:jabreeflor/jabot-app#24");
+    expect(prSelect.value).toBe("github:jabreeflor/jabot-app#24");
+
+    // Before clicking Save, pullRequests refreshes so PR #24 transitions to its DB ID.
+    rerender(
+      <BoardView
+        {...baseProps}
+        pullRequests={mergeBoards([pr23, pr24Db], [pr24Mine])}
+      />,
+    );
+
+    // Dropdown stays bound to PR #24's live DB ID with no unavailable fallback.
+    expect(prSelect.value).toBe("pr-db-24");
+    expect(within(editDialog).queryByText(/unavailable/)).toBeNull();
+
+    // Save resolves to PR #24's live DB ID, URL, and label — never PR #23's.
+    await userEvent.click(
+      within(editDialog).getByRole("button", { name: "Save changes" }),
+    );
+    expect(onUpdate).toHaveBeenCalledWith(
+      "card-auth",
+      expect.objectContaining({
+        linkedPrId: "pr-db-24",
+        linkedPrLabel: "jabreeflor/jabot-app#24",
+        linkedPrUrl: "https://github.com/jabreeflor/jabot-app/pull/24",
+      }),
+    );
+
+    // Even if PR #24 disappears from pullRequests before Save, never fall back to PR #23.
+    onUpdate.mockClear();
+    rerender(<BoardView {...baseProps} pullRequests={[pr23, pr24Mine]} />);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Finish session auth migration" }),
+    );
+    const editDialog2 = screen.getByRole("dialog", { name: "Edit board card" });
+    const prSelect2 = within(editDialog2).getByLabelText(
+      "Linked pull request",
+    ) as HTMLSelectElement;
+    await userEvent.selectOptions(prSelect2, "github:jabreeflor/jabot-app#24");
+    rerender(<BoardView {...baseProps} pullRequests={[pr23]} />);
+
+    expect(
+      within(editDialog2).getByText("jabreeflor/jabot-app#24 (unavailable)"),
+    ).toBeInTheDocument();
+    await userEvent.click(
+      within(editDialog2).getByRole("button", { name: "Save changes" }),
+    );
+    expect(onUpdate).toHaveBeenCalledWith(
+      "card-auth",
+      expect.objectContaining({
+        linkedPrId: "github:jabreeflor/jabot-app#24",
+        linkedPrLabel: "jabreeflor/jabot-app#24",
+        linkedPrUrl: "https://github.com/jabreeflor/jabot-app/pull/24",
+      }),
+    );
+  });
 });
 
 // Keep type import used

@@ -217,6 +217,7 @@ export type NotificationHandler = (notification: JsonRpcNotification) => void;
 export interface HostTransport {
   request(request: JsonRpcRequest): Promise<JsonRpcResponse>;
   subscribe(handler: NotificationHandler): Promise<() => void>;
+  close?(): void;
 }
 
 /**
@@ -305,6 +306,7 @@ export class HostClient {
     this.unlisten?.();
     this.unlisten = null;
     this.notificationHandlers.clear();
+    this.transport.close?.();
   }
 
   onNotification(handler: NotificationHandler): () => void {
@@ -842,17 +844,24 @@ export async function onNotificationActivated(
   }
 }
 
-export async function connectHost(): Promise<{
+export async function connectHost(
+  transport: HostTransport = defaultTransport(),
+): Promise<{
   client: HostClient;
   hello: HelloResult;
 }> {
-  const client = new HostClient();
+  const client = new HostClient(transport);
   try {
     await client.connect();
   } catch {
     // Preview / unit builds may not have a Tauri event bus. Requests still work
     // through `invoke` when the webview is hosted by the app.
   }
-  const hello = await client.hello();
-  return { client, hello };
+  try {
+    const hello = await client.hello();
+    return { client, hello };
+  } catch (err) {
+    client.disconnect();
+    throw err;
+  }
 }

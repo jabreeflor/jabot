@@ -643,6 +643,12 @@ export function BoardView({
   );
 }
 
+type SelectedPrRef = {
+  id: string;
+  label: string | null;
+  url: string | null;
+};
+
 function BoardCardModal({
   mode,
   initialStatus,
@@ -676,19 +682,38 @@ function BoardCardModal({
   const [linkedThreadId, setLinkedThreadId] = useState(
     card?.linkedThreadId ?? "",
   );
-  const initialResolvedPr = card
-    ? resolvePullRequest(pullRequests, {
-        id: card.linkedPrId,
-        url: card.linkedPrUrl,
-        label: card.linkedPrLabel,
-      })
-    : undefined;
-  const [linkedPrId, setLinkedPrId] = useState(
-    initialResolvedPr?.id ?? card?.linkedPrId ?? "",
-  );
+  const [selectedPr, setSelectedPr] = useState<SelectedPrRef | null>(() => {
+    if (!card) return null;
+    const hasPrLink = Boolean(
+      card.linkedPrId || card.linkedPrLabel || card.linkedPrUrl,
+    );
+    if (!hasPrLink) return null;
+    const resolved = resolvePullRequest(pullRequests, {
+      id: card.linkedPrId,
+      url: card.linkedPrUrl,
+      label: card.linkedPrLabel,
+    });
+    if (resolved) {
+      return {
+        id: resolved.id,
+        label: `${resolved.repo}#${resolved.number}`,
+        url: resolved.url,
+      };
+    }
+    return {
+      id: card.linkedPrId ?? card.linkedPrLabel ?? card.linkedPrUrl ?? "",
+      label: card.linkedPrLabel ?? null,
+      url: card.linkedPrUrl ?? null,
+    };
+  });
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  const resolvedSelectedPr = selectedPr
+    ? resolvePullRequest(pullRequests, selectedPr)
+    : undefined;
+  const selectedPrValue = resolvedSelectedPr?.id ?? selectedPr?.id ?? "";
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -698,8 +723,8 @@ function BoardCardModal({
     }
     setSaving(true);
     setFormError(null);
-    const pr = linkedPrId
-      ? pullRequests.find((row) => row.id === linkedPrId)
+    const pr = selectedPr
+      ? resolvePullRequest(pullRequests, selectedPr)
       : undefined;
     try {
       await onSave({
@@ -709,17 +734,13 @@ function BoardCardModal({
         category: category.trim() || "Dev",
         priority,
         linkedThreadId: linkedThreadId || null,
-        linkedPrId: linkedPrId || null,
+        linkedPrId: pr ? pr.id : (selectedPr?.id ?? null),
         linkedPrLabel: pr
           ? `${pr.repo}#${pr.number}`
-          : linkedPrId
-            ? (card?.linkedPrLabel ?? linkedPrId)
+          : selectedPr
+            ? (selectedPr.label ?? selectedPr.id)
             : null,
-        linkedPrUrl: pr
-          ? pr.url
-          : linkedPrId
-            ? (card?.linkedPrUrl ?? null)
-            : null,
+        linkedPrUrl: pr ? pr.url : (selectedPr?.url ?? null),
       });
     } catch (err: unknown) {
       setFormError(err instanceof Error ? err.message : String(err));
@@ -839,8 +860,28 @@ function BoardCardModal({
         <FieldLabel htmlFor="board-card-pr">Linked pull request</FieldLabel>
         <select
           id="board-card-pr"
-          value={linkedPrId}
-          onChange={(event) => setLinkedPrId(event.target.value)}
+          value={selectedPrValue}
+          onChange={(event) => {
+            const nextId = event.target.value;
+            if (!nextId) {
+              setSelectedPr(null);
+              return;
+            }
+            const nextPr = pullRequests.find((row) => row.id === nextId);
+            if (nextPr) {
+              setSelectedPr({
+                id: nextPr.id,
+                label: `${nextPr.repo}#${nextPr.number}`,
+                url: nextPr.url,
+              });
+            } else {
+              setSelectedPr((prev) =>
+                prev && prev.id === nextId
+                  ? prev
+                  : { id: nextId, label: null, url: null },
+              );
+            }
+          }}
         >
           <option value="">None</option>
           {pullRequests.map((pr) => (
@@ -848,9 +889,9 @@ function BoardCardModal({
               {pr.repo}#{pr.number} — {pr.title}
             </option>
           ))}
-          {linkedPrId && !pullRequests.some((p) => p.id === linkedPrId) && (
-            <option value={linkedPrId}>
-              {card?.linkedPrLabel ?? linkedPrId} (unavailable)
+          {selectedPr && !resolvedSelectedPr && (
+            <option value={selectedPr.id}>
+              {selectedPr.label ?? selectedPr.id} (unavailable)
             </option>
           )}
         </select>
