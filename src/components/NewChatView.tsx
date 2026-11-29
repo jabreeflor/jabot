@@ -13,6 +13,13 @@
 //! (JAB-021); a change here is this session's and goes straight into
 //! `thread/open`, never back into Settings.
 //!
+//! What the chips show is what the session gets. Effort and permission go on
+//! the wire explicitly for every harness that offers them — `"default"` and
+//! `""` included — so a Settings default saved by another client after this
+//! window opened can never start a session in a mode the chip did not show.
+//! For the same reason nothing starts until `settings/get` has answered: a
+//! chip drawn before the defaults land would be showing a guess.
+//!
 //! Harness is still picked *per thread*, not per bot — Code owns many folder
 //! threads and any one of them may run a different engine than Code's default
 //! (#6). The folder is the repo the thread will work in; "No folder" is a
@@ -62,6 +69,7 @@ export function NewChatView({
   defaultHarnessId,
   harnessDefaults,
   playfulGreetings = true,
+  settingsReady = true,
   error = null,
   workspaceActions,
   host = FALLBACK_HOST,
@@ -77,6 +85,9 @@ export function NewChatView({
       the window opened still seeds every control nobody has touched. */
   harnessDefaults?: Record<string, HarnessDefault>;
   playfulGreetings?: boolean;
+  /** `false` until `settings/get` and the harness catalog have answered.
+      Starting is held until then so the chips show the real defaults. */
+  settingsReady?: boolean;
   /** Why the last attempt did not start a session. The window stays holding
       the draft, because a refused spawn is something to fix and retry. */
   error?: string | null;
@@ -99,6 +110,12 @@ export function NewChatView({
   >({});
   const [folder, setFolder] = useState(defaultFolderId ?? "");
   const [targetId, setTargetId] = useState(LOCAL_TARGET);
+  // The row the user picked, kept so a machine that drops out of the next
+  // `host/targets` answer stays on the chip as unavailable instead of the
+  // chip quietly falling back to This Mac.
+  const [pickedRemote, setPickedRemote] = useState<DiscoveredTarget | null>(
+    null,
+  );
   const [confirming, setConfirming] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -127,12 +144,38 @@ export function NewChatView({
     ? hasPermissionChoice(selectedHarness)
     : false;
 
-  const target = hostTargets.find((row) => row.id === targetId);
-  const remote = target && !target.local ? target : null;
-  const pendingConfirm =
-    confirming && remote?.id === confirming && !remote.confirmed
-      ? remote
+  // Only an explicit pick of This Mac runs locally. Anything else — a live
+  // peer, or one that has since vanished — holds the draft.
+  const local = targetId === LOCAL_TARGET;
+  const liveRemote = local
+    ? undefined
+    : hostTargets.find(
+        (row) => row.id === targetId && !row.local && row.optedIn,
+      );
+  const missingRemote =
+    !local && !liveRemote
+      ? {
+          ...(pickedRemote ?? {
+            id: targetId,
+            label: targetId,
+            local: false,
+            optedIn: true,
+            confirmed: false,
+            ips: [],
+          }),
+          online: false,
+          optedIn: true,
+        }
       : null;
+  const remote = liveRemote ?? missingRemote;
+  const pickerTargets = missingRemote
+    ? [...hostTargets.filter((row) => row.id !== targetId), missingRemote]
+    : hostTargets;
+  const pendingConfirm =
+    confirming && liveRemote?.id === confirming && !liveRemote.confirmed
+      ? liveRemote
+      : null;
+  const canStart = Boolean(harnessId) && local && settingsReady;
 
   function pick(patch: Partial<SessionControls>) {
     if (!selectedHarness) return;
@@ -143,6 +186,7 @@ export function NewChatView({
   function pickTarget(id: string) {
     setTargetId(id);
     const row = hostTargets.find((candidate) => candidate.id === id);
+    setPickedRemote(row && !row.local ? row : null);
     setConfirming(row && !row.local && !row.confirmed ? id : null);
   }
 
@@ -160,21 +204,23 @@ export function NewChatView({
   }
 
   function start(task: string) {
-    if (!harnessId || remote) return;
+    if (!canStart) return;
     const harness = selectedHarness;
-    const sendEffort =
-      harness &&
-      controls.effort &&
-      harness.effortLevels?.includes(controls.effort);
-    // `default` is what every harness does unasked, so it only goes on the
-    // wire when somebody chose it — here, or as a saved Settings default.
-    const sendPermission =
-      harness &&
-      hasPermissionChoice(harness) &&
-      harness.permissionModes?.includes(controls.permissionMode) &&
-      (controls.permissionMode !== "default" ||
-        picked.permissionMode !== undefined ||
-        saved?.permissionMode !== undefined);
+    // Explicit on the wire, Default included: an omitted field inherits the
+    // host's saved default, which may have changed since this chip was drawn.
+    // `""` is "the harness's own effort for this session".
+    const effort =
+      harness && hasEffort(harness)
+        ? harness.effortLevels?.includes(controls.effort)
+          ? controls.effort
+          : ""
+        : undefined;
+    const permissionMode =
+      harness && hasPermissionChoice(harness)
+        ? harness.permissionModes?.includes(controls.permissionMode)
+          ? controls.permissionMode
+          : "default"
+        : undefined;
     void run(async () => {
       await onStart({
         harnessId,
@@ -184,8 +230,8 @@ export function NewChatView({
         (selectedModel || picked.model !== undefined)
           ? { model: selectedModel }
           : {}),
-        ...(sendEffort ? { effort: controls.effort } : {}),
-        ...(sendPermission ? { permissionMode: controls.permissionMode } : {}),
+        ...(effort !== undefined ? { effort } : {}),
+        ...(permissionMode !== undefined ? { permissionMode } : {}),
       });
     });
   }
@@ -257,7 +303,7 @@ export function NewChatView({
               type="submit"
               className="round-btn send-hero"
               aria-label={text.trim() ? "Send" : "Start session"}
-              disabled={busy || !harnessId || remote !== null}
+              disabled={busy || !canStart}
             >
               {text.trim() ? <ArrowUpIcon /> : <MicIcon />}
             </button>
@@ -313,7 +359,7 @@ export function NewChatView({
               disabled={busy}
             />
             <HostTargetPicker
-              targets={hostTargets}
+              targets={pickerTargets}
               value={targetId}
               onChange={pickTarget}
               localName={host.name}
@@ -336,9 +382,11 @@ export function NewChatView({
         )}
         {remote && !pendingConfirm && (
           <p className="workspace-hint newchat-remote" role="status">
-            {remote.online
-              ? `${remote.label} is confirmed. Running sessions on another machine is not available yet — switch to ${host.name} to start.`
-              : `${remote.label} is offline. Reconnect it to Tailscale, or switch to ${host.name} to start.`}
+            {missingRemote
+              ? `${remote.label} is no longer available. Switch to ${host.name} to start.`
+              : remote.online
+                ? `${remote.label} is confirmed. Running sessions on another machine is not available yet — switch to ${host.name} to start.`
+                : `${remote.label} is offline. Reconnect it to Tailscale, or switch to ${host.name} to start.`}
           </p>
         )}
 
@@ -362,6 +410,11 @@ export function NewChatView({
           run={run}
         />
 
+        {!settingsReady && harnessId && (
+          <p className="workspace-hint" role="status">
+            Loading your Settings defaults…
+          </p>
+        )}
         {busy && (
           <p className="workspace-hint" role="status">
             Preparing your workspace…

@@ -1447,7 +1447,15 @@ impl HostSession {
             .or(spec.model)
             .or(saved_model)
             .filter(|model| !model.is_empty());
-        spec.effort = params.effort.clone().or(spec.effort).or(defaults.effort);
+        // `""` (or `"default"`) is an explicit "the harness's own effort for
+        // this session" — distinct from an omitted field, which inherits the
+        // Settings default. Without the distinction a New Chat that shows
+        // Default effort would still open at a saved High.
+        spec.effort = match params.effort.as_deref() {
+            Some(effort) if is_effort_reset(effort) => None,
+            Some(effort) => Some(effort.to_string()),
+            None => spec.effort.or(defaults.effort),
+        };
         spec.permission_mode = params
             .permission_mode
             .clone()
@@ -1460,6 +1468,12 @@ impl HostSession {
         )?;
         serde_json::to_string(&spec).map_err(|e| RpcError::Internal(e.to_string()))
     }
+}
+
+/// An explicit effort reset on `thread/open`: the harness's native effort,
+/// overriding both a runtime override and the Settings default.
+fn is_effort_reset(effort: &str) -> bool {
+    effort.trim().is_empty() || effort == "default"
 }
 
 /// `deleted` lives in `deleted_at`, not in `threads.state`, so the tombstone
@@ -1806,6 +1820,41 @@ mod tests {
         assert_eq!(
             session.lifecycle_permission_policy("t-woken", &read(), &options(&["allow_once"])),
             PermissionDisposition::Ask
+        );
+    }
+
+    /// An explicit Default effort on `thread/open` is not the same as leaving
+    /// effort out: one opens at the harness's native effort, the other at the
+    /// Settings default. Settings itself is untouched either way.
+    #[test]
+    fn an_explicit_default_effort_overrides_the_saved_one_for_this_session() {
+        let (mut session, _dir) = session();
+        let saved = session.handle_request(JsonRpcRequest::new(
+            RequestId::Number(2),
+            crate::host::protocol::SETTINGS_SET,
+            Some(json!({ "harnessDefaults": { "codex": { "effort": "high" } } })),
+        ));
+        assert!(saved.error.is_none(), "{:?}", saved.error);
+        let effort_for = |effort: Option<&str>| {
+            let mut params = json!({ "title": "t", "cwd": "/tmp", "harnessId": "codex" });
+            if let Some(effort) = effort {
+                params["effort"] = json!(effort);
+            }
+            let params: ThreadOpenParams = serde_json::from_value(params).unwrap();
+            let runtime: Value =
+                serde_json::from_str(&session.runtime_json_for(&params).unwrap()).unwrap();
+            runtime
+                .get("effort")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        };
+        assert_eq!(effort_for(None).as_deref(), Some("high"));
+        assert_eq!(effort_for(Some("")), None);
+        assert_eq!(effort_for(Some("default")), None);
+        assert_eq!(effort_for(Some("low")).as_deref(), Some("low"));
+        assert_eq!(
+            session.harness_default("codex").unwrap().effort.as_deref(),
+            Some("high")
         );
     }
 }

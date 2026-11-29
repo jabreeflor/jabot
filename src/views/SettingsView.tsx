@@ -133,6 +133,7 @@ type Save = (patch: SettingsSetParams) => Promise<unknown>;
 export function SettingsView({
   settings,
   harnesses = [],
+  harnessCatalogLoaded = true,
   error,
   onSave,
   hostTargets,
@@ -145,6 +146,10 @@ export function SettingsView({
   /** `null` until the host answers — a preview build has no settings. */
   settings: HostSettings | null;
   harnesses?: readonly HarnessCard[];
+  /** `false` while `harnesses` is the compiled-in stand-in. Defaults are held
+      until the host's catalog lands: saving reconciles the map against it,
+      and the stand-in has no custom harnesses to keep. */
+  harnessCatalogLoaded?: boolean;
   error?: string | null;
   onSave: Save;
   /** `host/targets` with every peer. Absent in a preview build. */
@@ -241,6 +246,7 @@ export function SettingsView({
               <HarnessSettings
                 settings={settings}
                 harnesses={harnesses}
+                catalogLoaded={harnessCatalogLoaded}
                 saving={saving}
                 send={send}
               />
@@ -557,11 +563,13 @@ function GeneralSettings({
 function HarnessSettings({
   settings,
   harnesses,
+  catalogLoaded,
   saving,
   send,
 }: {
   settings: HostSettings | null;
   harnesses: readonly HarnessCard[];
+  catalogLoaded: boolean;
   saving: boolean;
   send: Save;
 }) {
@@ -580,7 +588,7 @@ function HarnessSettings({
             harness={harness}
             enabled={!disabledIds.includes(harness.id)}
             saved={settings?.harnessDefaults?.[harness.id]}
-            disabled={!settings || saving}
+            disabled={!settings || !catalogLoaded || saving}
             onToggle={(on) =>
               void send({
                 disabledHarnessIds: on

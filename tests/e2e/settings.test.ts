@@ -13,7 +13,7 @@
  *
  * Real `jabot-hostd`, real SQLite, the production `HostClient`.
  */
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -21,6 +21,8 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { HostClient } from "../../src/host/client";
 import { HostRpcError } from "../../src/host/client";
+import { nextHarnessDefaults } from "../../src/components/sessionControls";
+import { harnessCard } from "../../src/views/crew";
 import { HostdProcess } from "../support/hostd";
 
 const running: HostdProcess[] = [];
@@ -108,6 +110,59 @@ describe("settings over the host protocol", () => {
     ).rejects.toThrow(/opted-in/);
     expect(after.idleTimeoutMs).toBe(90_000);
     expect(after.defaultFoldPolicy).toBe("wait_for_inbox");
+  });
+
+  /**
+   * Codex review on #321: a custom harness with a saved default, then its
+   * catalog file removed. The host refuses a map naming it (`Unknown
+   * harness`), so Settings reconciles against the catalog it just loaded and
+   * an edit to Codex goes through.
+   */
+  it("keeps saving other defaults after a custom harness is removed", async () => {
+    const dataDir = mkdtempSync(path.join(tmpdir(), "jabot-hostd-custom-"));
+    const custom = path.join(dataDir, "custom_harnesses");
+    mkdirSync(custom, { recursive: true });
+    const file = path.join(custom, "my-engine.json");
+    writeFileSync(
+      file,
+      JSON.stringify({
+        id: "my-engine",
+        label: "My Engine",
+        command: "my-engine-acp",
+        supportsModels: true,
+      }),
+    );
+    const { client } = await connected(dataDir);
+    const catalog = async () =>
+      (await client.listHarnesses()).harnesses.map(harnessCard);
+
+    const saved = await client.saveSettings({
+      harnessDefaults: nextHarnessDefaults(
+        undefined,
+        await catalog(),
+        "my-engine",
+        { model: "my-model" },
+      ),
+    });
+    expect(saved.harnessDefaults).toEqual({
+      "my-engine": { model: "my-model" },
+    });
+
+    rmSync(file);
+    const stale = { ...saved.harnessDefaults, codex: { effort: "high" } };
+    await expect(
+      client.saveSettings({ harnessDefaults: stale }),
+    ).rejects.toThrow(/Unknown harness my-engine/);
+
+    const after = await client.saveSettings({
+      harnessDefaults: nextHarnessDefaults(
+        saved.harnessDefaults,
+        await catalog(),
+        "codex",
+        { effort: "high" },
+      ),
+    });
+    expect(after.harnessDefaults).toEqual({ codex: { effort: "high" } });
   });
 
   /**

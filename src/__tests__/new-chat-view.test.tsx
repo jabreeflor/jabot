@@ -3,7 +3,7 @@
  * default to something, report the exact id the host will resolve, and be
  * honest about a harness the machine does not have.
  */
-import { render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -16,6 +16,10 @@ const FOLDERS: Folder[] = [
   { id: "jabot-app", name: "jabot-app", path: "~/code/jabot-app" },
   { id: "globnet-sync", name: "globnet-sync", path: "~/code/globnet-sync" },
 ];
+
+/** Claude offers effort and permission, so both go on the wire explicitly —
+    Default included — rather than leaving the host to fill them in. */
+const CLAUDE_DEFAULTS = { effort: "", permissionMode: "default" };
 
 function renderView(over: Partial<Parameters<typeof NewChatView>[0]> = {}) {
   const props = {
@@ -338,6 +342,7 @@ describe("NewChatView", () => {
       harnessId: "claude",
       folderId: null,
       task: "Fix the auth middleware",
+      ...CLAUDE_DEFAULTS,
     });
   });
 
@@ -385,6 +390,7 @@ describe("NewChatView", () => {
       harnessId: "claude",
       folderId: null,
       task: "Untitled session",
+      ...CLAUDE_DEFAULTS,
     });
   });
 
@@ -421,9 +427,10 @@ describe("NewChatView, where the thread will work", () => {
     expect(screen.queryByLabelText("BASE BRANCH")).toBeNull();
   });
 
-  /** The load-bearing one. Every session sends the same three fields, and a
-      `useCheckout: false` or an empty `baseRef` on the wire would be a
-      different request than the one that has been shipping. */
+  /** The load-bearing one. Every session sends the same three fields plus
+      the session controls, and a `useCheckout: false` or an empty `baseRef`
+      on the wire would be a different request than the one that has been
+      shipping. */
   it("sends the three fields and nothing about the tree", async () => {
     const props = renderView({ defaultFolderId: "jabot-app" });
 
@@ -435,6 +442,7 @@ describe("NewChatView, where the thread will work", () => {
       harnessId: "claude",
       folderId: "jabot-app",
       task: "Untitled session",
+      ...CLAUDE_DEFAULTS,
     });
   });
 
@@ -691,11 +699,113 @@ describe("NewChatView, session controls", () => {
     await userEvent.click(
       screen.getByRole("button", { name: "Start session" }),
     );
+    // The retired effort is not sent; the chip's Default is, explicitly.
     expect(props.onStart).toHaveBeenCalledWith({
       harnessId: "claude",
       folderId: null,
       task: "Untitled session",
+      ...CLAUDE_DEFAULTS,
     });
+  });
+
+  /** Codex review on #321, P1: before `settings/get` answers the chips show
+      built-in defaults, and a session started then would run on whatever the
+      host had saved — possibly YOLO under a chip that says Default. */
+  it("holds Start and Enter until Settings defaults resolve", async () => {
+    const onStart = vi.fn();
+    const props = {
+      harnesses: HARNESSES,
+      folders: FOLDERS,
+      defaultHarnessId: "codex",
+      onStart,
+    };
+    const { rerender } = render(
+      <NewChatView {...props} settingsReady={false} />,
+    );
+    expect(screen.getByText("Loading your Settings defaults…")).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Start session" }),
+    ).toBeDisabled();
+    await userEvent.type(
+      screen.getByRole("textbox", { name: /Plan, build/ }),
+      "hello{Enter}",
+    );
+    expect(onStart).not.toHaveBeenCalled();
+
+    rerender(
+      <NewChatView
+        {...props}
+        settingsReady
+        harnessDefaults={{ codex: { permissionMode: "yolo", effort: "high" } }}
+      />,
+    );
+    expect(screen.queryByText("Loading your Settings defaults…")).toBeNull();
+    expect(
+      screen.getByRole("button", {
+        name: "Permission mode: YOLO (full access)",
+      }),
+    ).toBeInTheDocument();
+    await userEvent.type(
+      screen.getByRole("textbox", { name: /Plan, build/ }),
+      "{Enter}",
+    );
+    expect(onStart).toHaveBeenCalledWith(
+      expect.objectContaining({ permissionMode: "yolo", effort: "high" }),
+    );
+  });
+
+  /** Codex review on #321, P1: this window loaded no saved defaults, then
+      another client saved YOLO. Whatever the host now holds, the session
+      gets the Default the chip is showing — it goes on the wire explicitly. */
+  it("sends the Default a stale draft shows, never inheriting a newer YOLO", async () => {
+    const props = renderView({
+      defaultHarnessId: "codex",
+      harnessDefaults: {},
+    });
+    expect(
+      screen.getByRole("button", {
+        name: "Permission mode: Default permissions",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Effort: Default effort" }),
+    ).toBeInTheDocument();
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Start session" }),
+    );
+    expect(props.onStart).toHaveBeenCalledWith(
+      expect.objectContaining({
+        harnessId: "codex",
+        permissionMode: "default",
+        effort: "",
+      }),
+    );
+  });
+
+  /** Codex review on #321, P2: Default effort over a saved High is this
+      session's choice and needs its own wire value (`""`), or the host
+      restores High. The next draft still starts at High. */
+  it("sends an explicit Default effort over a saved one, for this session only", async () => {
+    const harnessDefaults = { codex: { effort: "high" } };
+    const first = renderView({ defaultHarnessId: "codex", harnessDefaults });
+    await userEvent.click(screen.getByRole("button", { name: "Effort: High" }));
+    await userEvent.click(
+      screen.getByRole("option", { name: "Default effort" }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Start session" }),
+    );
+    expect(first.onStart).toHaveBeenCalledWith(
+      expect.objectContaining({ harnessId: "codex", effort: "" }),
+    );
+    expect(harnessDefaults).toEqual({ codex: { effort: "high" } });
+
+    cleanup();
+    renderView({ defaultHarnessId: "codex", harnessDefaults });
+    expect(
+      screen.getByRole("button", { name: "Effort: High" }),
+    ).toBeInTheDocument();
   });
 
   it("sends a saved default permission even when it is Default", async () => {
@@ -819,6 +929,66 @@ describe("NewChatView, where the session runs", () => {
     expect(
       screen.getByRole("button", { name: "Start session" }),
     ).toBeDisabled();
+  });
+
+  /** Codex review on #321, P1: a picked machine that drops out of the next
+      `host/targets` answer must not turn the draft into a local session. */
+  it("keeps a vanished machine selected and refuses to start locally", async () => {
+    const confirmed = { ...studio, confirmed: true };
+    const onStart = vi.fn();
+    const props = { harnesses: HARNESSES, folders: FOLDERS, onStart };
+    const { rerender } = render(
+      <NewChatView {...props} hostTargets={[confirmed]} />,
+    );
+    await pickHost(/studio/);
+
+    rerender(<NewChatView {...props} hostTargets={[]} />);
+    expect(
+      screen.getByRole("button", { name: "Host: studio (offline)" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/studio is no longer available/)).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Start session" }),
+    ).toBeDisabled();
+    await userEvent.type(
+      screen.getByRole("textbox", { name: /Plan, build/ }),
+      "ship it{Enter}",
+    );
+    expect(onStart).not.toHaveBeenCalled();
+
+    // Only an explicit switch back to This Mac runs it here.
+    await pickHost(/This Mac/);
+    await userEvent.type(
+      screen.getByRole("textbox", { name: /Plan, build/ }),
+      "{Enter}",
+    );
+    expect(onStart).toHaveBeenCalledWith(
+      expect.objectContaining({ task: "ship it" }),
+    );
+  });
+
+  it("treats a machine that is no longer opted in as unavailable", async () => {
+    const confirmed = { ...studio, confirmed: true };
+    const onStart = vi.fn();
+    const props = { harnesses: HARNESSES, folders: FOLDERS, onStart };
+    const { rerender } = render(
+      <NewChatView {...props} hostTargets={[confirmed]} />,
+    );
+    await pickHost(/studio/);
+    rerender(
+      <NewChatView
+        {...props}
+        hostTargets={[{ ...confirmed, optedIn: false }]}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "Host: studio (offline)" }),
+    ).toBeInTheDocument();
+    await userEvent.type(
+      screen.getByRole("textbox", { name: /Plan, build/ }),
+      "x{Enter}",
+    );
+    expect(onStart).not.toHaveBeenCalled();
   });
 
   it("says when the chosen machine is offline", async () => {

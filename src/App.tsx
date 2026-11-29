@@ -876,6 +876,15 @@ function AppShell({
             defaultHarnessId={profile.harnessId ?? undefined}
             harnessDefaults={settings.settings?.harnessDefaults}
             playfulGreetings={settings.settings?.playfulGreetings ?? true}
+            // Hold Start until the chips can show the real defaults and the
+            // real capabilities. A failed read settles it too: effort and
+            // permission go on the wire explicitly, so the host never fills
+            // them in behind the chip, and the window should not hang.
+            settingsReady={
+              !client ||
+              ((settings.settings !== null || settings.error !== null) &&
+                (crew.harnesses !== null || crew.error !== null))
+            }
             host={host}
             hostTargets={hostTargets.targets}
             onConfirmHost={async (targetId) => {
@@ -931,6 +940,7 @@ function AppShell({
             templates={templates}
             tools={[...toolChips, ...hostToolChips]}
             harnesses={harnesses}
+            harnessCatalogLoaded={!client || crew.harnesses !== null}
             hostThreads={hostThreads}
             resolvedThread={resolved}
             selection={selection}
@@ -1096,6 +1106,7 @@ function MainView({
   templates,
   tools,
   harnesses,
+  harnessCatalogLoaded,
   hostThreads,
   resolvedThread,
   selection,
@@ -1150,6 +1161,8 @@ function MainView({
       host tools, which are in no `tools/list`. */
   tools: readonly ToolOption[];
   harnesses: readonly HarnessCard[];
+  /** Whether `harnesses` is the host's catalog rather than the stand-in. */
+  harnessCatalogLoaded: boolean;
   /** Rows the host owns. Looked up before the fixtures, because a folder the
       host registered lists threads the mock reducer has never heard of. */
   hostThreads: readonly ThreadSummary[];
@@ -1218,6 +1231,7 @@ function MainView({
         <SettingsView
           settings={settings.settings}
           harnesses={harnesses}
+          harnessCatalogLoaded={harnessCatalogLoaded}
           error={settings.error}
           // The promise is handed to the pane rather than resolved here: it
           // keeps what was typed and shows the host's own refusal, which is

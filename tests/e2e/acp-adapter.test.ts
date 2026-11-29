@@ -296,6 +296,51 @@ describe("adapter spawn", () => {
     ).toContain('"value":"low"');
   });
 
+  /** Codex review on #321: New Chat sends what its chips show. An explicit
+      Default permission and Default effort (`""`) beat a saved YOLO and a
+      saved High for that session only; a thread that omits both still
+      inherits them. */
+  it("lets an explicit Default effort and permission override saved ones for one session", async () => {
+    const { client, host } = await connected({ persistent: true });
+    await client.saveSettings({
+      harnessDefaults: { agy: { permissionMode: "yolo", effort: "high" } },
+    });
+    const options = {
+      cwd: tmpdir(),
+      title: "Antigravity defaults",
+      harnessId: "agy",
+      runtime: fakeAcpRuntime(),
+    };
+    await client.openThread({
+      ...options,
+      threadId: "explicit-default",
+      effort: "",
+      permissionMode: "default",
+    });
+    await client.prompt({ threadId: "explicit-default", content: "hi" });
+    const explicit = await host.waitForAdapterLog(
+      "explicit-default",
+      "session_prompt=",
+    );
+    expect(explicit).toContain('"modeId":"default"');
+    // agy's YOLO is a launch flag with no set_mode; `default` reaching the
+    // adapter is the proof the saved YOLO did not apply.
+    expect(explicit).not.toContain('"configId":"thought_level"');
+
+    await client.openThread({ ...options, threadId: "inherited" });
+    await client.prompt({ threadId: "inherited", content: "hi" });
+    const inherited = await host.waitForAdapterLog(
+      "inherited",
+      "session_prompt=",
+    );
+    expect(inherited).toContain('"configId":"thought_level"');
+    expect(inherited).toContain('"value":"high"');
+    expect((await client.settings()).harnessDefaults?.agy).toEqual({
+      permissionMode: "yolo",
+      effort: "high",
+    });
+  });
+
   it("streams an Antigravity session and cancels its pending permission", async () => {
     const { client, host } = await connected({ persistent: true });
     await client.saveSettings({

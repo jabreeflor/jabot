@@ -529,6 +529,45 @@ describe("SettingsView, harness defaults", () => {
     });
   });
 
+  /** Codex review on #321: a custom harness whose catalog file was removed
+      left its entry in the saved map, and the host refused every later save
+      with `Unknown harness`. The save reconciles against the loaded catalog. */
+  it("drops a removed custom harness's default so other edits still save", async () => {
+    const props = draw({
+      harnesses,
+      settings: {
+        ...SETTINGS,
+        harnessDefaults: {
+          "custom-gone": { model: "my-model" },
+          claude: { effort: "low" },
+        },
+      },
+    });
+    await openHarnesses();
+
+    await userEvent.click(
+      screen.getByRole("button", { name: /Default effort for Codex/ }),
+    );
+    await userEvent.click(screen.getByRole("option", { name: "High" }));
+    expect(props.onSave).toHaveBeenCalledWith({
+      harnessDefaults: {
+        claude: { effort: "low" },
+        codex: { effort: "high" },
+      },
+    });
+  });
+
+  /** The stand-in catalog has no custom harnesses, so reconciling against it
+      would throw their defaults away. Edits wait for the host's list. */
+  it("holds default edits until the host's harness catalog lands", async () => {
+    draw({ harnesses, harnessCatalogLoaded: false });
+    await openHarnesses();
+
+    expect(
+      screen.getByRole("button", { name: /Default effort for Codex/ }),
+    ).toBeDisabled();
+  });
+
   it("hides the defaults of a harness that is turned off", async () => {
     draw({
       harnesses,

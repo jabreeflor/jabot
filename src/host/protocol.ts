@@ -446,7 +446,10 @@ export interface BranchedFromView {
 
 /** New Chat: the edge into the state machine. Idempotent. */
 export interface ThreadOpenParams {
+  /** Omitted inherits the Settings default; `""` is an explicit reset to the
+      harness's native effort for this session. */
   effort?: string;
+  /** Omitted inherits the Settings default; `"default"` overrides a saved mode. */
   permissionMode?: string;
   threadId?: string;
   title: string;

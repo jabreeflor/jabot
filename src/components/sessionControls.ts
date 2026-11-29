@@ -141,9 +141,14 @@ export function defaultControls(
  * The `harnessDefaults` map to send when one harness's default changes.
  *
  * `settings/set` replaces the whole map and validates every entry, so an
- * entry carrying a model the host has since retired would make an unrelated
- * save fail. Those stale models are dropped from the other entries (the host
- * already ignores them when opening a session), and empty entries go away.
+ * entry the host would now refuse makes an unrelated save fail. Two kinds go:
+ * entries for a harness the loaded catalog no longer lists (a custom harness
+ * whose file was removed — the host answers `Unknown harness`), and models
+ * the host has since retired (it already ignores them when opening a
+ * session). Empty entries go away too.
+ *
+ * `harnesses` must be the host's whole catalog, disabled harnesses included,
+ * or a disabled harness's defaults would be dropped with it.
  */
 export function nextHarnessDefaults(
   current: Record<string, HarnessDefault> | undefined,
@@ -158,8 +163,9 @@ export function nextHarnessDefaults(
   };
   for (const [id, value] of Object.entries(merged)) {
     const harness = harnesses.find((row) => row.id === id);
+    if (!harness) continue;
     const entry: HarnessDefault = {};
-    if (value.model && (!harness || modelAvailable(harness, value.model))) {
+    if (value.model && modelAvailable(harness, value.model)) {
       entry.model = value.model;
     }
     if (value.effort) entry.effort = value.effort;
