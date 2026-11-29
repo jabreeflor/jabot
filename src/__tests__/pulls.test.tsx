@@ -22,6 +22,7 @@ import {
   mergeBoards,
   mineRow,
   openableThread,
+  POLL_IDLE_MS,
   prRow,
   usePullRequests,
 } from "../views/pulls";
@@ -403,16 +404,69 @@ describe("a session that has been deleted", () => {
       mineRow(mineWire({ ...same, threadId: "t-auth" })),
     ]);
     expect(named.sessionAvailable).toBe(false);
-    // A fresher answer that does say wins.
-    const [revived] = mergeBoards(linked, [
+    // `thread/delete` is a tombstone the host never lifts, so a `pr/mine`
+    // row that still says "active" is stale, not a revival.
+    const [stale] = mergeBoards(linked, [
       mineRow(mineWire({ ...same, threadId: "t-auth", threadState: "active" })),
     ]);
-    expect(openableThread(revived)).toBe("t-auth");
+    expect(stale.sessionAvailable).toBe(false);
+    expect(openableThread(stale)).toBeUndefined();
+    // Nor the other way round: pr/mine saw the deletion first.
+    const [first] = mergeBoards(
+      [prRow(wire())],
+      [
+        mineRow(
+          mineWire({ ...same, threadId: "t-auth", threadState: "deleted" }),
+        ),
+      ],
+    );
+    expect(openableThread(first)).toBeUndefined();
     // A different thread is not judged by the old one's fate.
     const [other] = mergeBoards(linked, [
       mineRow(mineWire({ ...same, threadId: "t-new" })),
     ]);
     expect(openableThread(other)).toBe("t-new");
+  });
+
+  it("is dropped on the next poll, past an older pr/mine answer", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let state: PullRequestView["threadState"] = "active";
+      const client = {
+        listPullRequests: vi.fn(async () => ({
+          pullRequests: [wire({ threadState: state })],
+        })),
+        // Asked once, before the deletion, and never again until a refresh.
+        myPullRequests: vi.fn(async () => ({
+          account: "jabreeflor",
+          pullRequests: [
+            mineWire({
+              number: 23,
+              repo: "jabreeflor/jabot",
+              threadId: "t-auth",
+              threadState: "active",
+            }),
+          ],
+        })),
+      } as unknown as HostClient;
+      const { result } = renderHook(() => usePullRequests(client, true));
+      await waitFor(() =>
+        expect(result.current.pullRequests?.[0]?.mine).toBe(true),
+      );
+      expect(openableThread(result.current.pullRequests![0])).toBe("t-auth");
+
+      state = "deleted";
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(POLL_IDLE_MS);
+      });
+      await waitFor(() =>
+        expect(result.current.pullRequests![0].sessionAvailable).toBe(false),
+      );
+      expect(openableThread(result.current.pullRequests![0])).toBeUndefined();
+      expect(client.myPullRequests).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("draws no session chip on its row", () => {

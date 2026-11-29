@@ -266,12 +266,29 @@ function sessionOf(
   return {
     threadId: from.threadId,
     threadTitle: from.threadTitle ?? linked.threadTitle,
-    // The fresher answer wins when it has one; otherwise the linked row's,
-    // as long as it is talking about the same thread.
-    sessionAvailable:
-      from.sessionAvailable ??
-      (linked.threadId === from.threadId ? linked.sessionAvailable : undefined),
+    sessionAvailable: settle(
+      from.sessionAvailable,
+      linked.threadId === from.threadId ? linked.sessionAvailable : undefined,
+    ),
   };
+}
+
+/**
+ * Two answers about one thread, from two calls that ran at different times.
+ *
+ * `pr/list` is re-read every poll and `pr/mine` only on a refresh, so neither
+ * is reliably the fresher one — a `pr/mine` row from a minute ago still says
+ * "active" after the session was deleted. But `thread/delete` is a tombstone
+ * the host never lifts, so "deleted" from either call is final: it wins over
+ * any "available", and the board stops offering a session the moment the
+ * poll sees it gone. Otherwise whichever half has an answer gives it.
+ */
+function settle(
+  a: boolean | undefined,
+  b: boolean | undefined,
+): boolean | undefined {
+  if (a === false || b === false) return false;
+  return a ?? b;
 }
 
 /**

@@ -165,6 +165,13 @@ function extrasOf(data: PrWorkspace | null): RowExtras {
  * would make a fifth, never-hovered PR unfindable by the same term that finds
  * the first four.
  */
+/** One pull request, whichever call's row it is — the board's merge key. */
+function samePr(a: PullRequest, b: PullRequest): boolean {
+  return (
+    a.provider === b.provider && a.repo === b.repo && a.number === b.number
+  );
+}
+
 export function prHaystack(pr: PullRequest): string {
   return [
     pr.title,
@@ -215,7 +222,15 @@ export function PullRequestsView({
   /** Row actions by id; today `diff`, "open it on GitHub". */
   onAction?: (prId: string, actionId: string) => void;
 }) {
-  const [selected, setSelected] = useState<PullRequest | null>(null);
+  const [opened, setSelected] = useState<PullRequest | null>(null);
+  // The PR page draws the board's *current* row, not the one that was
+  // clicked: a poll that learns the session was deleted must take "Open
+  // session" off the page that is already open. The clicked row stands in
+  // only if the board stops listing it.
+  const selected = useMemo(
+    () => opened && (given.find((pr) => samePr(pr, opened)) ?? opened),
+    [opened, given],
+  );
   // While the host has not answered, whatever rows arrived are stand-ins (a
   // preview's fixtures), not the board — so nothing is counted or drawn.
   const pullRequests = useMemo(() => (loading ? [] : given), [loading, given]);
@@ -356,7 +371,9 @@ export function PullRequestsView({
   if (selected)
     return (
       <PrWorkspaceView
-        key={selected.id}
+        // The clicked row's id: a merge that re-labels the live row must not
+        // remount the page and throw away its tab and scroll.
+        key={opened?.id ?? selected.id}
         pr={selected}
         client={client ?? null}
         onBack={(changed) => {

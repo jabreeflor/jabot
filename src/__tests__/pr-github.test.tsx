@@ -37,6 +37,7 @@ import {
   StatePill,
 } from "../views/prParts";
 import { PrWorkspaceView } from "../views/PrWorkspaceView";
+import { PullRequestsView } from "../views/PullRequestsView";
 import type { HostClient } from "../host";
 import type { PrWorkspace } from "../host/prWorkspace";
 import type { PullRequest } from "../components/types";
@@ -954,6 +955,55 @@ describe("a linked session that has been deleted", () => {
       screen.queryByRole("button", { name: /Open coding session/ }),
     ).toBeNull();
     expect(screen.queryByText("Linked session")).toBeNull();
+    expect(onOpenThread).not.toHaveBeenCalled();
+  });
+});
+
+describe("a linked session deleted while its PR page is open", () => {
+  /* Codex re-review of #320: the page drew the row captured at click time,
+     so a poll that learned the session was gone left "Open session" up. */
+  it("takes both session controls off the page and the chip off the row", async () => {
+    const client = {
+      pullRequestDetail: vi.fn().mockResolvedValue(rich),
+      pullRequestAction: vi.fn().mockResolvedValue({}),
+    } as unknown as HostClient;
+    const onOpenThread = vi.fn();
+    const live: PullRequest = {
+      ...workspacePr,
+      threadId: "t1",
+      threadTitle: "Notify",
+      sessionAvailable: true,
+    };
+    const board = (pr: PullRequest) => (
+      <PullRequestsView
+        pullRequests={[pr]}
+        client={client}
+        onOpenThread={onOpenThread}
+      />
+    );
+    const { rerender } = render(board(live));
+    await userEvent.click(
+      screen.getByRole("button", { name: workspacePr.title }),
+    );
+    await screen.findByText("Linked session");
+    expect(
+      screen.getByRole("button", { name: "Open session" }),
+    ).toBeInTheDocument();
+
+    // The next poll: same PR, its session now a tombstone.
+    rerender(board({ ...live, sessionAvailable: false }));
+    expect(screen.queryByRole("button", { name: "Open session" })).toBeNull();
+    expect(screen.queryByText("Linked session")).toBeNull();
+    // Still the same page — not remounted back to the board.
+    expect(
+      screen.getByRole("heading", { level: 1, name: /Add workspace activity/ }),
+    ).toBeInTheDocument();
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Pull requests" }),
+    );
+    expect(screen.getByRole("heading", { name: "Pull requests" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Notify" })).toBeNull();
     expect(onOpenThread).not.toHaveBeenCalled();
   });
 });
