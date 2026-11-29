@@ -15,15 +15,20 @@
 //! drawing the session chip.
 //!
 //! Neither list call carries labels, reviewers or comment counts. Rather than
-//! a detail read per row (several GitHub calls each), a row fills those in
+//! a detail read per row (several GitHub calls each), a row *draws* those
 //! from the detail cache once its PR has been read ahead or hovered — the
-//! first few rows are read ahead as soon as the board shows.
+//! first few rows are read ahead as soon as the board shows. Drawing is all
+//! the cache is used for: search, the filters and every sort read only what
+//! the list calls returned for every row, so what the board finds and the
+//! order it shows never depend on which rows happened to be read ahead.
 //!
 //! Signed out, the board is exactly what it was, and the strip above it says
 //! what signing in would add rather than blocking the view behind a login.
 
 import { PrWorkspaceView } from "./PrWorkspaceView";
+import { openableThread } from "./pulls";
 import {
+  accountOf,
   peekPrDetail,
   prCommentCount,
   prefetchPrDetail,
@@ -71,7 +76,7 @@ type QuickTab = "open" | "draft" | "review" | "failing" | "closed";
 type AuthorFilter = "all" | "mine" | "linked";
 type ReviewFilter =
   "any" | "approved" | "changes_requested" | "review_required";
-type SortKey = "updated" | "stale" | "size" | "activity";
+type SortKey = "updated" | "stale" | "size";
 type Grouping = "none" | "repo";
 
 /**
@@ -99,7 +104,6 @@ const SORT_OPTIONS = [
   { value: "updated", label: "Recently updated" },
   { value: "stale", label: "Least recently updated" },
   { value: "size", label: "Largest change" },
-  { value: "activity", label: "Most activity" },
 ] as const satisfies readonly SelectOption[];
 
 const GROUP_OPTIONS = [
@@ -144,25 +148,32 @@ interface RowExtras {
 function extrasOf(data: PrWorkspace | null): RowExtras {
   if (!data)
     return { labels: [], comments: null, reviewers: [], author: undefined };
+  const author = accountOf(data.pr.user);
   return {
-    labels: data.pr.labels,
+    labels: data.pr.labels ?? [],
     comments: prCommentCount(data),
     reviewers: prReviewers(data),
-    author: data.pr.user.login,
-    authorAvatar: data.pr.user.avatar_url,
+    author: author.login,
+    authorAvatar: author.avatarUrl,
   };
 }
 
-function haystack(pr: PullRequest, extras: RowExtras): string {
+/**
+ * What a search term is matched against: only what the list calls carry for
+ * every row. Labels and a detail-only author are left out on purpose — they
+ * exist only for rows whose detail happens to be cached, so matching on them
+ * would make a fifth, never-hovered PR unfindable by the same term that finds
+ * the first four.
+ */
+export function prHaystack(pr: PullRequest): string {
   return [
     pr.title,
     `${pr.repo} #${pr.number}`,
     `#${pr.number}`,
     pr.headRef,
     pr.baseRef,
-    pr.author ?? extras.author,
+    pr.author,
     pr.threadTitle,
-    ...extras.labels.map((label) => label.name),
   ]
     .filter(Boolean)
     .join(" ")
@@ -245,7 +256,7 @@ export function PullRequestsView({
     if (author === "mine" && !pr.mine) return false;
     if (author === "linked" && !pr.threadId) return false;
     if (review !== "any" && pr.reviewState !== review) return false;
-    const hay = haystack(pr, extra(pr));
+    const hay = prHaystack(pr);
     return terms.every((term) => hay.includes(term));
   });
   const count = (id: QuickTab) => narrowed.filter((pr) => inTab(pr, id)).length;
@@ -283,8 +294,6 @@ export function PullRequestsView({
     },
   ];
 
-  const activity = (pr: PullRequest) =>
-    (extra(pr).comments ?? 0) * 1000 + pr.additions + pr.deletions;
   const rows = narrowed
     .filter((pr) => inTab(pr, tab))
     .sort((a, b) => {
@@ -293,8 +302,6 @@ export function PullRequestsView({
           return a.updatedAt.localeCompare(b.updatedAt);
         case "size":
           return b.additions + b.deletions - (a.additions + a.deletions);
-        case "activity":
-          return activity(b) - activity(a);
         default:
           return b.updatedAt.localeCompare(a.updatedAt);
       }
@@ -642,6 +649,7 @@ function PrRow({
   const quiet = pr.status === "merged" || pr.status === "closed";
   const updated = timeAgo(pr.updatedAt, now);
   const people = extras.reviewers.slice(0, 3);
+  const sessionId = openableThread(pr);
 
   return (
     <li
@@ -702,11 +710,11 @@ function PrRow({
               </time>
             </span>
           )}
-          {pr.threadId && (
+          {sessionId && (
             <button
               type="button"
               className="pr-session-chip"
-              onClick={() => onOpenThread(pr.threadId!)}
+              onClick={() => onOpenThread(sessionId)}
               title="Open the session that opened this pull request"
             >
               <SessionIcon />
@@ -759,7 +767,7 @@ function PrRow({
             <span className="pr-avatar-stack">
               {people.map((person) => (
                 <Avatar
-                  key={person.login}
+                  key={person.key}
                   login={person.login}
                   url={person.avatarUrl}
                   size={20}

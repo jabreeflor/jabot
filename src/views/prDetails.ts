@@ -7,7 +7,12 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { HostClient } from "../host";
-import type { PrFile, PrTarget, PrWorkspace } from "../host/prWorkspace";
+import type {
+  PrAuthor,
+  PrFile,
+  PrTarget,
+  PrWorkspace,
+} from "../host/prWorkspace";
 
 export const PR_DETAIL_REFRESH_MS = 30_000;
 /** Big enough that the rows the board reads ahead all stay enriched. */
@@ -364,9 +369,56 @@ export interface CheckSummary {
   tone: CheckTone | "none";
   headline: string;
   detail: string;
+  /**
+   * Some of the head commit's checks are missing from the answer — one of the
+   * two endpoints failed, or GitHub had more than one page of them. A partial
+   * rollup can still say "failed" (a failure seen is a failure), but it never
+   * says "passed": the checks it could not see may be the red ones.
+   */
+  partial: boolean;
+  /** Why the rollup is partial, in a sentence; absent when it is complete. */
+  partialReason?: string;
 }
 
-export function summarizeChecks(checks: readonly PrCheckItem[]): CheckSummary {
+/** What `summarizeChecks` needs to know about the checks it was not shown. */
+export interface CheckCompleteness {
+  /** An endpoint failed outright; its checks are unknown. */
+  error?: string | null;
+  /** GitHub reported more checks than it returned. */
+  truncated?: boolean;
+}
+
+/**
+ * Whether a detail answer holds every check on its head commit.
+ *
+ * `checksError` is set when the check-runs or the combined-status read failed,
+ * and that side is then `null` — so a lone green status can be all that is
+ * left. `total_count` above the rows returned is GitHub saying there is
+ * another page the host did not read.
+ */
+export function prCheckCompleteness(data: PrWorkspace): CheckCompleteness {
+  const truncated =
+    (data.checks?.total_count ?? 0) > (data.checks?.check_runs.length ?? 0) ||
+    (data.statuses?.total_count ?? 0) > (data.statuses?.statuses.length ?? 0);
+  return { error: data.checksError || null, truncated };
+}
+
+/** `prChecks` and `summarizeChecks` together, completeness included. */
+export function prCheckRollup(data: PrWorkspace): {
+  checks: PrCheckItem[];
+  summary: CheckSummary;
+} {
+  const checks = prChecks(data);
+  return {
+    checks,
+    summary: summarizeChecks(checks, prCheckCompleteness(data)),
+  };
+}
+
+export function summarizeChecks(
+  checks: readonly PrCheckItem[],
+  completeness: CheckCompleteness = {},
+): CheckSummary {
   const count = (tone: CheckTone) =>
     checks.filter((check) => check.tone === tone).length;
   const passing = count("passing");
@@ -380,59 +432,92 @@ export function summarizeChecks(checks: readonly PrCheckItem[]): CheckSummary {
     passing && `${passing} successful`,
     skipped && `${skipped} skipped`,
   ].filter(Boolean);
-  const detail = parts.join(", ");
-  if (total === 0) {
-    return {
-      passing,
-      failing,
-      pending,
-      skipped,
-      total,
-      tone: "none",
-      headline: "No checks reported",
-      detail: "Nothing ran against the head commit.",
-    };
-  }
+  const counted = parts.join(", ");
+  const partialReason = completeness.error
+    ? "Some checks could not be loaded."
+    : completeness.truncated
+      ? "GitHub returned only the first page of checks."
+      : undefined;
+  const partial = partialReason !== undefined;
+  const detail = partial
+    ? [counted, partialReason].filter(Boolean).join(". ")
+    : counted;
+  const base = { passing, failing, pending, skipped, total, partial };
+  const reason = partial ? { partialReason } : {};
   if (failing) {
     return {
-      passing,
-      failing,
-      pending,
-      skipped,
-      total,
+      ...base,
+      ...reason,
       tone: "failing",
       headline: failing === 1 ? "1 check failed" : `${failing} checks failed`,
       detail,
     };
   }
+  if (partial) {
+    // Nothing red among what came back, and part of it did not come back:
+    // amber, never green, and never "No checks reported" either.
+    return {
+      ...base,
+      ...reason,
+      tone: "pending",
+      headline: completeness.error
+        ? "Checks could not be fully loaded"
+        : "Not all checks are shown",
+      detail: total === 0 ? (partialReason ?? "") : detail,
+    };
+  }
+  if (total === 0) {
+    return {
+      ...base,
+      tone: "none",
+      headline: "No checks reported",
+      detail: "Nothing ran against the head commit.",
+    };
+  }
   if (pending) {
     return {
-      passing,
-      failing,
-      pending,
-      skipped,
-      total,
+      ...base,
       tone: "pending",
       headline: "Some checks haven’t completed yet",
       detail,
     };
   }
   return {
-    passing,
-    failing,
-    pending,
-    skipped,
-    total,
+    ...base,
     tone: passing ? "passing" : "skipped",
     headline: passing ? "All checks have passed" : "All checks were skipped",
     detail,
   };
 }
 
+/** Login GitHub draws in place of a deleted account. */
+export const GHOST_LOGIN = "ghost";
+
+/** An author as something drawable — a deleted account becomes "ghost". */
+export function accountOf(user: PrAuthor): {
+  login: string;
+  avatarUrl?: string;
+  ghost: boolean;
+} {
+  if (!user || typeof user.login !== "string" || user.login === "")
+    return { login: GHOST_LOGIN, ghost: true };
+  return { login: user.login, avatarUrl: user.avatar_url, ghost: false };
+}
+
+/**
+ * Whether two authors are the same live account. Two deleted accounts are not
+ * known to be the same person, so a ghost never matches anybody.
+ */
+export function sameAccount(a: PrAuthor, b: PrAuthor): boolean {
+  return !!a?.login && !!b?.login && a.login === b.login;
+}
+
 export type ReviewerState =
   "approved" | "changes_requested" | "commented" | "pending" | "dismissed";
 
 export interface Reviewer {
+  /** Unique per line: the login, or a per-review key for a deleted account. */
+  key: string;
   login: string;
   avatarUrl?: string;
   state: ReviewerState;
@@ -452,16 +537,21 @@ export function prReviewers(data: PrWorkspace): Reviewer[] {
     (a.submitted_at ?? "").localeCompare(b.submitted_at ?? ""),
   );
   for (const review of ordered) {
-    const login = review.user.login;
-    if (login === data.pr.user.login) continue;
+    // A deleted account's review still happened, but nobody can be asked
+    // again or matched against later verdicts: it gets a line of its own.
+    if (sameAccount(review.user, data.pr.user)) continue;
+    const who = accountOf(review.user);
+    const key = who.ghost ? `${GHOST_LOGIN}#${review.id}` : who.login;
     const state = reviewWord(review.state);
-    const previous = out.get(login);
+    const previous = out.get(key);
     if (state === "commented" && previous && previous.state !== "commented")
       continue;
-    out.set(login, { login, avatarUrl: review.user.avatar_url, state });
+    out.set(key, { key, login: who.login, avatarUrl: who.avatarUrl, state });
   }
-  for (const user of data.pr.requested_reviewers) {
+  for (const user of data.pr.requested_reviewers ?? []) {
+    if (!user?.login) continue;
     out.set(user.login, {
+      key: user.login,
       login: user.login,
       avatarUrl: user.avatar_url,
       state: "pending",
@@ -488,9 +578,10 @@ function reviewWord(state?: string): ReviewerState {
 /** Everybody who has touched the PR, author first, each once. */
 export function prParticipants(data: PrWorkspace): PrUserLite[] {
   const seen = new Map<string, PrUserLite>();
-  const add = (user?: { login: string; avatar_url?: string } | null) => {
-    if (!user || seen.has(user.login)) return;
-    seen.set(user.login, { login: user.login, avatarUrl: user.avatar_url });
+  const add = (user: PrAuthor) => {
+    const who = accountOf(user);
+    if (seen.has(who.login)) return;
+    seen.set(who.login, { login: who.login, avatarUrl: who.avatarUrl });
   };
   add(data.pr.user);
   for (const item of [...data.comments, ...data.reviews, ...data.inline]) {
@@ -595,9 +686,24 @@ export function groupFiles(files: readonly PrFile[]): FileGroup[] {
     .map(([dir, grouped]) => ({ dir, files: grouped }));
 }
 
-/** The DOM id a file's diff is drawn under, so the tree can jump to it. */
+/**
+ * The DOM id a file's diff is drawn under, so the tree can jump to it.
+ *
+ * Injective, so two paths never share an id: letters, digits and `_` stay as
+ * they are and every other character — `-` included — becomes `-<hex>-`, its
+ * code point between dashes. `src/a-b.ts` and `src/a/b.ts` therefore anchor
+ * as `…a-2d-b…` and `…a-2f-b…`, where replacing punctuation with a dash made
+ * both `pr-file-src-a-b-ts`. A dash always opens an escape and the next dash
+ * closes it, so the encoding can be read back unambiguously.
+ */
 export function fileAnchor(filename: string): string {
-  return `pr-file-${filename.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
+  let out = "";
+  for (const char of filename) {
+    out += /^[A-Za-z0-9_]$/.test(char)
+      ? char
+      : `-${char.codePointAt(0)!.toString(16)}-`;
+  }
+  return `pr-file-${out}`;
 }
 
 export interface CommitGroup<T> {

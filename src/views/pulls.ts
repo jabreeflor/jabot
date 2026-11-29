@@ -244,19 +244,53 @@ export function mergeBoards(
     const already = rows.get(prKey(pr));
     rows.set(
       prKey(pr),
-      already
-        ? {
-            ...pr,
-            id: already.id,
-            threadId: pr.threadId ?? already.threadId,
-            threadTitle: pr.threadTitle ?? already.threadTitle,
-          }
-        : pr,
+      already ? { ...pr, id: already.id, ...sessionOf(pr, already) } : pr,
     );
   }
   return [...rows.values()].sort((a, b) =>
     b.updatedAt.localeCompare(a.updatedAt),
   );
+}
+
+/**
+ * The session half of a merged row. Whichever row names the thread also
+ * answers whether it still exists — taking GitHub's row wholesale would drop
+ * the linked row's "this session was deleted", and the board would offer to
+ * open a thread that is gone.
+ */
+function sessionOf(
+  fresh: PullRequest,
+  linked: PullRequest,
+): Pick<PullRequest, "threadId" | "threadTitle" | "sessionAvailable"> {
+  const from = fresh.threadId ? fresh : linked;
+  return {
+    threadId: from.threadId,
+    threadTitle: from.threadTitle ?? linked.threadTitle,
+    // The fresher answer wins when it has one; otherwise the linked row's,
+    // as long as it is talking about the same thread.
+    sessionAvailable:
+      from.sessionAvailable ??
+      (linked.threadId === from.threadId ? linked.sessionAvailable : undefined),
+  };
+}
+
+/**
+ * The session a row can open, if any: its thread, unless the host has said
+ * that thread was deleted. Every "Open session" control reads this, never
+ * `threadId` alone.
+ */
+export function openableThread(pr: PullRequest): string | undefined {
+  return pr.threadId && pr.sessionAvailable !== false ? pr.threadId : undefined;
+}
+
+/** A thread the host reports as deleted cannot be opened again. */
+function availability(
+  threadId: string | undefined,
+  state: PullRequestView["threadState"] | undefined,
+): boolean | undefined {
+  if (!threadId) return undefined;
+  if (state === undefined) return undefined;
+  return state !== "deleted";
 }
 
 /** One wire row as the props the prototype's card takes. */
@@ -284,6 +318,7 @@ export function prRow(pr: PullRequestView): PullRequest {
     detail: detail(facts),
     reviewState: pr.reviewState,
     threadTitle: pr.threadTitle || undefined,
+    sessionAvailable: availability(pr.threadId, pr.threadState),
   };
 }
 
@@ -321,6 +356,7 @@ export function mineRow(
     detail: detail(facts),
     reviewState: pr.reviewState,
     threadTitle: pr.threadTitle || undefined,
+    sessionAvailable: availability(pr.threadId, pr.threadState),
     // `pr/mine` is authorship resolved from the token, so whoever GitHub
     // answered as wrote every one of these.
     author: author ?? undefined,

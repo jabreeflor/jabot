@@ -336,8 +336,10 @@ describe("PullRequestsView", () => {
       "Add retry logic to NAS backup",
       "Migrate auth to sessions",
     ]);
-    await choose("Sort", "Most activity");
-    expect(rowTitles()[0]).toBe("Migrate auth to sessions");
+    // "Most activity" was scored from comment counts only cached rows have;
+    // it is gone rather than ordering the board by hover history.
+    await userEvent.click(screen.getByRole("button", { name: "Sort" }));
+    expect(screen.queryByRole("option", { name: "Most activity" })).toBeNull();
   });
 
   it("opens the PR page from the title or the row, and comes back", async () => {
@@ -454,11 +456,204 @@ describe("PullRequestsView, rows filled in from the detail cache", () => {
     // The author comes from GitHub's answer when the list did not say.
     expect(screen.getByText("alex")).toBeInTheDocument();
 
-    // And the search reads those facts too.
+    // Drawn, but not searched: only cached rows know their labels, and a
+    // search that found them would miss the same label on a cold row.
     await userEvent.type(
       screen.getByRole("searchbox", { name: "Search pull requests" }),
       "enhancement",
     );
+    expect(
+      screen.getByText("No pull requests match these filters"),
+    ).toBeInTheDocument();
+  });
+
+  it("draws a review by a deleted account without taking the board down", async () => {
+    // Codex's repro: GitHub sends `user: null` for a deleted reviewer, and the
+    // board reads reviewers during prefetch, before anybody opens the PR.
+    const detail = {
+      ...workspaceFixture,
+      pr: { ...workspaceFixture.pr, user: null },
+      reviews: [
+        {
+          id: 9,
+          user: null,
+          body: "Looks right.",
+          state: "APPROVED",
+          submitted_at: "2026-09-04T18:10:00Z",
+          html_url: "https://github.com/acme/workspace/pull/42#review-9",
+        },
+      ],
+      comments: [{ ...workspaceFixture.comments[0], user: null }],
+    };
+    const client = {
+      pullRequestDetail: vi.fn().mockResolvedValue(detail),
+      pullRequestAction: vi.fn(),
+    } as unknown as HostClient;
+    render(
+      <PullRequestsView
+        client={client}
+        pullRequests={[{ ...workspacePr, author: undefined }]}
+        onOpenThread={vi.fn()}
+      />,
+    );
+    await act(async () => {
+      prefetchPrDetail(client, prTarget(workspacePr));
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("img", { name: "ghost" })).toBeInTheDocument(),
+    );
+    expect(screen.getByRole("img", { name: "sam" })).toBeInTheDocument();
+    expect(screen.getByLabelText("2 comments")).toBeInTheDocument();
     expect(screen.getByText(workspacePr.title)).toBeInTheDocument();
+  });
+});
+
+/*
+ * Codex review of #320, finding 3: what the board finds and the order it
+ * shows must not depend on which rows were read ahead or hovered. Six open
+ * PRs, so two sit beyond the four the board reads ahead on its own.
+ */
+describe("PullRequestsView, search and sort do not depend on the cache", () => {
+  const six: PullRequest[] = Array.from({ length: 6 }, (_, i) => ({
+    id: `row-${i + 1}`,
+    provider: "github",
+    repo: i % 2 ? "acme/api" : "acme/web",
+    number: 100 + i,
+    url: `https://github.com/acme/${i % 2 ? "api" : "web"}/pull/${100 + i}`,
+    title: `Change number ${i + 1}`,
+    status: "open",
+    checkState: "passing",
+    updatedAt: at(10 * (i + 1)),
+    // Row 5 is by far the biggest, so "Largest change" must put it first
+    // even though nobody has read it.
+    additions: i === 4 ? 900 : 10 * (i + 1),
+    deletions: 1,
+    headRef: `feature/${i + 1}`,
+    baseRef: "main",
+    // Linked-only rows (no `pr/mine` author) for the second half.
+    author: i < 3 ? "jabree" : undefined,
+    threadId: i >= 3 ? `t-${i + 1}` : undefined,
+    threadTitle:
+      ["", "", "", "Ops tidy", "Infra sweep", "Docs pass"][i] || undefined,
+  }));
+
+  function detailFor(number: number) {
+    const i = number - 100;
+    return {
+      ...workspaceFixture,
+      pr: {
+        ...workspaceFixture.pr,
+        title: `Change number ${i + 1}`,
+        user: { login: `writer${i + 1}` },
+        labels: [{ name: `label-${i + 1}` }],
+      },
+      // The cold fifth row is the most talked-about one.
+      comments: Array.from({ length: i === 4 ? 9 : 1 }, (_, n) => ({
+        ...workspaceFixture.comments[0],
+        id: n + 1,
+      })),
+    };
+  }
+
+  function mountSix() {
+    const pullRequestDetail = vi.fn(async (target: { number: number }) =>
+      detailFor(target.number),
+    );
+    const client = {
+      pullRequestDetail,
+      pullRequestAction: vi.fn(),
+    } as unknown as HostClient;
+    render(
+      <PullRequestsView
+        client={client}
+        pullRequests={six}
+        now={NOW}
+        onOpenThread={vi.fn()}
+      />,
+    );
+    return { client, pullRequestDetail };
+  }
+
+  const search = () =>
+    screen.getByRole("searchbox", { name: "Search pull requests" });
+
+  async function matches(term: string): Promise<(string | null | undefined)[]> {
+    await userEvent.clear(search());
+    if (term) await userEvent.type(search(), term);
+    return screen.queryAllByRole("listitem").length ? rowTitles() : [];
+  }
+
+  const QUERIES = [
+    "label-1", // cached on a read-ahead row
+    "label-5", // only known once row 5 is read
+    "writer5", // a detail-only author on a linked row
+    "jabree", // a board-level author
+    "infra sweep", // a board-level session name
+    "#104", // a number beyond the read-ahead
+    "feature/6",
+  ];
+
+  it("finds the same rows on a cold board as on a fully warm one", async () => {
+    const { client, pullRequestDetail } = mountSix();
+    // The board reads ahead the top four on its own.
+    await waitFor(() => expect(pullRequestDetail).toHaveBeenCalledTimes(4));
+    await waitFor(() =>
+      expect(screen.getByText("label-4")).toBeInTheDocument(),
+    );
+    expect(screen.queryByText("label-5")).toBeNull();
+
+    const cold: Record<string, (string | null | undefined)[]> = {};
+    for (const q of QUERIES) cold[q] = await matches(q);
+    await userEvent.clear(search());
+
+    // Now warm the rest, as hovering them would.
+    await act(async () => {
+      for (const pr of six) prefetchPrDetail(client, prTarget(pr));
+    });
+    await waitFor(() =>
+      expect(screen.getByText("label-5")).toBeInTheDocument(),
+    );
+    expect(pullRequestDetail).toHaveBeenCalledTimes(6);
+
+    for (const q of QUERIES) expect(await matches(q)).toEqual(cold[q]);
+    // And what those queries find is decided by list data alone.
+    expect(cold["label-1"]).toEqual([]);
+    expect(cold["label-5"]).toEqual([]);
+    expect(cold["writer5"]).toEqual([]);
+    expect(cold["jabree"]).toEqual([
+      "Change number 1",
+      "Change number 2",
+      "Change number 3",
+    ]);
+    expect(cold["infra sweep"]).toEqual(["Change number 5"]);
+    expect(cold["#104"]).toEqual(["Change number 5"]);
+    expect(cold["feature/6"]).toEqual(["Change number 6"]);
+  });
+
+  it("sorts the same way before and after the rest are read", async () => {
+    const { client, pullRequestDetail } = mountSix();
+    await waitFor(() => expect(pullRequestDetail).toHaveBeenCalledTimes(4));
+
+    await choose("Sort", "Largest change");
+    const cold = rowTitles();
+    expect(cold[0]).toBe("Change number 5");
+    await choose("Sort", "Least recently updated");
+    const coldStale = rowTitles();
+    expect(coldStale[0]).toBe("Change number 6");
+
+    await act(async () => {
+      for (const pr of six) prefetchPrDetail(client, prTarget(pr));
+    });
+    await waitFor(() =>
+      expect(screen.getByText("label-5")).toBeInTheDocument(),
+    );
+    expect(rowTitles()).toEqual(coldStale);
+    await choose("Sort", "Largest change");
+    expect(rowTitles()).toEqual(cold);
+
+    await userEvent.click(screen.getByRole("button", { name: "Sort" }));
+    expect(
+      screen.getAllByRole("option").map((option) => option.textContent),
+    ).toEqual(["Recently updated", "Least recently updated", "Largest change"]);
   });
 });

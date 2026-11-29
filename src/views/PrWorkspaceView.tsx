@@ -12,14 +12,16 @@
 //! retargeted at commits that landed while it was being written.
 
 import {
+  accountOf,
   fileAnchor,
   formatDuration,
   groupCommits,
   groupFiles,
-  prChecks,
+  prCheckRollup,
   prCommentCount,
   prParticipants,
   prReviewers,
+  sameAccount,
   summarizeChecks,
   timeAgo,
   usePrDetails,
@@ -28,6 +30,7 @@ import {
   type PrCheckItem,
   type Reviewer,
 } from "./prDetails";
+import { openableThread } from "./pulls";
 import {
   Avatar,
   BackGlyph,
@@ -198,8 +201,14 @@ export function PrWorkspaceView({
   const open = detail?.state === "open" && !detail.merged;
   const headRef = detail?.head.ref ?? pr.headRef;
   const baseRef = detail?.base.ref ?? pr.baseRef;
-  const checks = data ? prChecks(data) : [];
-  const summary = summarizeChecks(checks);
+  // One rollup for Overview, Checks and the sidebar, so all three agree on
+  // whether the answer is complete — a check-runs read that failed must not
+  // leave a lone green status saying "All checks have passed" beside Merge.
+  const { checks, summary } = data
+    ? prCheckRollup(data)
+    : { checks: [], summary: summarizeChecks([]) };
+  const author = accountOf(detail?.user);
+  const sessionId = openableThread(pr);
   const blocked =
     !!pendingHead ||
     !open ||
@@ -252,11 +261,11 @@ export function PrWorkspaceView({
               {copied ? "Copied" : "Copy branch"}
             </button>
           )}
-          {pr.threadId && (
+          {sessionId && (
             <button
               type="button"
               className="btn pr-btn"
-              onClick={() => onOpenThread(pr.threadId!)}
+              onClick={() => onOpenThread(sessionId)}
             >
               <SessionIcon />
               Open session
@@ -294,11 +303,11 @@ export function PrWorkspaceView({
                 {detail ? (
                   <>
                     <Avatar
-                      login={detail.user.login}
-                      url={detail.user.avatar_url}
+                      login={author.login}
+                      url={author.avatarUrl}
                       size={20}
                     />
-                    <b>{detail.user.login}</b>{" "}
+                    <b>{author.login}</b>{" "}
                     {status === "merged"
                       ? "merged"
                       : status === "closed"
@@ -477,14 +486,14 @@ export function PrWorkspaceView({
                     />
                     <article className="pr-event">
                       <Avatar
-                        login={data.pr.user.login}
-                        url={data.pr.user.avatar_url}
+                        login={author.login}
+                        url={author.avatarUrl}
                         size={36}
                       />
                       <div className="pr-box pr-comment author">
                         <div className="pr-box-heading">
                           <span>
-                            <b>{data.pr.user.login}</b> opened this pull request{" "}
+                            <b>{author.login}</b> opened this pull request{" "}
                             {data.pr.created_at && (
                               <time dateTime={data.pr.created_at}>
                                 {timeAgo(data.pr.created_at)}
@@ -967,7 +976,7 @@ const REVIEW_EVENT: Record<string, { tone: string; text: string }> = {
 };
 
 function Timeline({ data, repo }: { data: PrWorkspace; repo: string }) {
-  const author = data.pr.user.login;
+  const author = data.pr.user;
   const items = [
     ...data.comments.map((item) => ({ kind: "comment" as const, item })),
     ...data.reviews.map((item) => ({ kind: "review" as const, item })),
@@ -992,6 +1001,7 @@ function Timeline({ data, repo }: { data: PrWorkspace; repo: string }) {
       {items.map(({ kind, item }) => {
         const when = item.created_at ?? item.submitted_at ?? "";
         if (kind === "review") {
+          const who = accountOf(item.user);
           const event = REVIEW_EVENT[item.state ?? ""] ?? {
             tone: "dim",
             text: (item.state ?? "reviewed").replace(/_/g, " ").toLowerCase(),
@@ -1015,12 +1025,8 @@ function Timeline({ data, repo }: { data: PrWorkspace; repo: string }) {
                   )}
                 </span>
                 <p>
-                  <Avatar
-                    login={item.user.login}
-                    url={item.user.avatar_url}
-                    size={20}
-                  />
-                  <b>{item.user.login}</b> {event.text}{" "}
+                  <Avatar login={who.login} url={who.avatarUrl} size={20} />
+                  <b>{who.login}</b> {event.text}{" "}
                   <a href={item.html_url} target="_blank" rel="noreferrer">
                     <time dateTime={when}>{timeAgo(when)}</time>
                   </a>
@@ -1031,7 +1037,7 @@ function Timeline({ data, repo }: { data: PrWorkspace; repo: string }) {
                   item={item}
                   repo={repo}
                   revision={data.pr.head.sha}
-                  isAuthor={item.user.login === author}
+                  isAuthor={sameAccount(item.user, author)}
                   label="Review"
                 />
               )}
@@ -1044,7 +1050,7 @@ function Timeline({ data, repo }: { data: PrWorkspace; repo: string }) {
             item={item}
             repo={repo}
             revision={data.pr.head.sha}
-            isAuthor={item.user.login === author}
+            isAuthor={sameAccount(item.user, author)}
             label={kind === "inline" ? "Code comment" : "Comment"}
           />
         );
@@ -1067,15 +1073,16 @@ function CommentCard({
   label: string;
 }) {
   const when = item.created_at ?? item.submitted_at ?? "";
+  const who = accountOf(item.user);
   return (
     <article className="pr-event">
-      <Avatar login={item.user.login} url={item.user.avatar_url} size={36} />
+      <Avatar login={who.login} url={who.avatarUrl} size={36} />
       <div
         className={isAuthor ? "pr-box pr-comment author" : "pr-box pr-comment"}
       >
         <div className="pr-box-heading">
           <span>
-            <b>{item.user.login}</b>{" "}
+            <b>{who.login}</b>{" "}
             {label === "Code comment" ? "commented on a line" : "commented"}{" "}
             <a href={item.html_url} target="_blank" rel="noreferrer">
               <time dateTime={when}>
@@ -1309,6 +1316,7 @@ function Sidebar({
 }) {
   const people = prReviewers(data);
   const participants = prParticipants(data);
+  const sessionId = openableThread(pr);
   const assignees = data.pr.assignees ?? [];
   const commits = data.pr.commits ?? data.commits.length;
   const comments = prCommentCount(data);
@@ -1344,7 +1352,7 @@ function Sidebar({
         {people.length ? (
           <ul className="pr-people">
             {people.map((person) => (
-              <li key={person.login}>
+              <li key={person.key}>
                 <Avatar login={person.login} url={person.avatarUrl} size={20} />
                 <span>{person.login}</span>
                 <ReviewerState state={person.state} />
@@ -1412,10 +1420,14 @@ function Sidebar({
           <CheckGlyph tone={summary.tone} />
           <span>
             <b>{summary.headline}</b>{" "}
-            {summary.total > 0 && <small>{summary.detail}</small>}
+            {(summary.total > 0 || summary.partial) && (
+              <small>{summary.detail}</small>
+            )}
           </span>
         </button>
-        {checks.length > 0 && (
+        {/* Proportions of a partial answer would be a lie — one green status
+            out of an unknown number fills the whole bar — so it is not drawn. */}
+        {checks.length > 0 && !summary.partial && (
           <span className="pr-check-bar" aria-hidden="true">
             <span
               className="passing"
@@ -1436,12 +1448,12 @@ function Sidebar({
           </span>
         )}
       </SideSection>
-      {pr.threadId && (
+      {sessionId && (
         <SideSection title="Linked session">
           <button
             type="button"
             className="pr-side-session"
-            onClick={() => onOpenThread(pr.threadId!)}
+            onClick={() => onOpenThread(sessionId)}
           >
             <SessionIcon />
             <span>

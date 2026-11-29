@@ -18,7 +18,13 @@ import {
 import { describe, expect, it, vi } from "vitest";
 
 import { PullRequestsView } from "../views/PullRequestsView";
-import { mergeBoards, mineRow, prRow, usePullRequests } from "../views/pulls";
+import {
+  mergeBoards,
+  mineRow,
+  openableThread,
+  prRow,
+  usePullRequests,
+} from "../views/pulls";
 import type {
   GithubPullRequestView,
   HostClient,
@@ -359,5 +365,80 @@ describe("what the board asks the host for", () => {
 
     await waitFor(() => expect(result.current.error).toBe("boom"));
     expect(result.current.pullRequests).toEqual([]);
+  });
+});
+
+/*
+ * Codex review of #320, finding 4: the host keeps a deleted session's
+ * `threadId` on the linkage row, so the id alone must never be enough to draw
+ * an "Open session" control.
+ */
+describe("a session that has been deleted", () => {
+  it("is carried onto the row from the host's thread state", () => {
+    expect(prRow(wire()).sessionAvailable).toBe(true);
+    expect(openableThread(prRow(wire()))).toBe("t-auth");
+    const gone = prRow(wire({ threadState: "deleted" }));
+    expect(gone.threadId).toBe("t-auth");
+    expect(gone.sessionAvailable).toBe(false);
+    expect(openableThread(gone)).toBeUndefined();
+    // A row with no thread has nothing to be available.
+    expect(mineRow(mineWire()).sessionAvailable).toBeUndefined();
+    expect(openableThread(mineRow(mineWire()))).toBeUndefined();
+    expect(
+      mineRow(mineWire({ threadId: "t-x", threadState: "deleted" }))
+        .sessionAvailable,
+    ).toBe(false);
+  });
+
+  it("survives folding in GitHub's row for the same PR", () => {
+    const linked = [prRow(wire({ threadState: "deleted" }))];
+    const same = { number: 23, repo: "jabreeflor/jabot" };
+    // pr/mine did not name the thread at all…
+    const [bare] = mergeBoards(linked, [mineRow(mineWire(same))]);
+    expect(bare.threadId).toBe("t-auth");
+    expect(bare.sessionAvailable).toBe(false);
+    expect(openableThread(bare)).toBeUndefined();
+    // …or named it without saying whether it still exists.
+    const [named] = mergeBoards(linked, [
+      mineRow(mineWire({ ...same, threadId: "t-auth" })),
+    ]);
+    expect(named.sessionAvailable).toBe(false);
+    // A fresher answer that does say wins.
+    const [revived] = mergeBoards(linked, [
+      mineRow(mineWire({ ...same, threadId: "t-auth", threadState: "active" })),
+    ]);
+    expect(openableThread(revived)).toBe("t-auth");
+    // A different thread is not judged by the old one's fate.
+    const [other] = mergeBoards(linked, [
+      mineRow(mineWire({ ...same, threadId: "t-new" })),
+    ]);
+    expect(openableThread(other)).toBe("t-new");
+  });
+
+  it("draws no session chip on its row", () => {
+    const onOpenThread = vi.fn();
+    render(
+      <PullRequestsView
+        pullRequests={mergeBoards(
+          [
+            prRow(wire({ threadState: "deleted" })),
+            prRow(
+              wire({
+                id: "pr-2",
+                number: 24,
+                threadId: "t-live",
+                threadTitle: "Live session",
+              }),
+            ),
+          ],
+          [mineRow(mineWire({ number: 23, repo: "jabreeflor/jabot" }))],
+        )}
+        onOpenThread={onOpenThread}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Auth migration" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Live session" }),
+    ).toBeInTheDocument();
   });
 });

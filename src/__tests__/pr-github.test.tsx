@@ -21,6 +21,7 @@ import {
   formatDuration,
   groupCommits,
   groupFiles,
+  prCheckRollup,
   prChecks,
   prCommentCount,
   prParticipants,
@@ -265,8 +266,8 @@ describe("PR derivations", () => {
 
   it("keeps a verdict over a later comment, and re-requested means pending", () => {
     expect(prReviewers(rich)).toEqual([
-      { login: "riley", avatarUrl: undefined, state: "approved" },
-      { login: "sam", avatarUrl: undefined, state: "pending" },
+      { key: "riley", login: "riley", avatarUrl: undefined, state: "approved" },
+      { key: "sam", login: "sam", avatarUrl: undefined, state: "pending" },
     ]);
     const words = (state: string) =>
       prReviewers({
@@ -335,7 +336,7 @@ describe("PR derivations", () => {
       ["", 1],
       ["src", 2],
     ]);
-    expect(fileAnchor("src/a b.ts")).toBe("pr-file-src-a-b-ts");
+    expect(fileAnchor("src/a b.ts")).toBe("pr-file-src-2f-a-20-b-2e-ts");
     const groups = groupCommits([
       ...rich.commits,
       { ...rich.commits[1], sha: "x" },
@@ -687,9 +688,13 @@ describe("the PR page", () => {
     await userEvent.click(screen.getByRole("tab", { name: /Commits/ }));
     expect(screen.getByText("No commits.")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("tab", { name: /Checks/ }));
-    expect(screen.getAllByText("No checks reported").length).toBeGreaterThan(0);
+    // A failed read is not "nothing ran": the rollup says it could not see.
+    expect(screen.queryByText("No checks reported")).toBeNull();
     expect(
-      screen.getByText(/Some checks could not be loaded/),
+      screen.getAllByText("Checks could not be fully loaded").length,
+    ).toBeGreaterThan(0);
+    expect(
+      screen.getByText(/Some checks could not be loaded: Resource/),
     ).toBeInTheDocument();
     await userEvent.click(screen.getByRole("tab", { name: /Files changed/ }));
     expect(
@@ -717,5 +722,303 @@ describe("the PR page", () => {
       screen.getByRole("button", { name: "Pull requests" }),
     );
     expect(onBack).toHaveBeenCalledWith(false);
+  });
+});
+
+/*
+ * Regressions from the Codex review of #320. Each block is one finding: the
+ * input that broke, and what the page must do with it instead.
+ */
+describe("a deleted GitHub account (user: null)", () => {
+  /** GitHub answers `user: null` for a review or comment whose author was
+      deleted, and for a pull request opened by one. */
+  const ghostly: PrWorkspace = {
+    ...rich,
+    pr: { ...rich.pr, user: null },
+    comments: [{ ...rich.comments[0], id: 21, user: null, body: "Gone now" }],
+    reviews: [
+      ...rich.reviews,
+      {
+        id: 22,
+        user: null,
+        body: "Ship it",
+        state: "APPROVED",
+        submitted_at: "2026-09-04T18:12:00Z",
+        html_url: "https://github.com/acme/workspace/pull/42#review-22",
+      },
+      {
+        id: 23,
+        user: null,
+        body: "",
+        state: "CHANGES_REQUESTED",
+        submitted_at: "2026-09-04T18:13:00Z",
+        html_url: "https://github.com/acme/workspace/pull/42#review-23",
+      },
+    ],
+    inline: [{ ...rich.inline[0], user: undefined }],
+  };
+
+  it("folds reviewers without throwing, one ghost line per review", () => {
+    const reviewers = prReviewers(ghostly);
+    // The PR author is a ghost too, so alex's own review now counts — and two
+    // ghosts are never assumed to be the same person.
+    expect(reviewers.map((r) => [r.login, r.state])).toEqual([
+      ["riley", "approved"],
+      ["alex", "commented"],
+      ["ghost", "approved"],
+      ["ghost", "changes_requested"],
+      ["sam", "pending"],
+    ]);
+    expect(new Set(reviewers.map((r) => r.key)).size).toBe(reviewers.length);
+  });
+
+  it("names a ghost once among the participants", () => {
+    // The author, the comment, a review and the line comment are all ghosts
+    // — one entry, not four, and no crash on the `undefined` one.
+    expect(prParticipants(ghostly).map((p) => p.login)).toEqual([
+      "ghost",
+      "riley",
+      "alex",
+      "jo",
+    ]);
+    // A ghost's words still count: one comment, one line comment, and four
+    // reviews with a body.
+    expect(prCommentCount(ghostly)).toBe(6);
+  });
+
+  it("draws the header, timeline and sidebar with ghost in place", async () => {
+    mount(ghostly);
+    expect(
+      await screen.findByText(/wants to merge 2 commits into/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Gone now")).toBeInTheDocument();
+    expect(screen.getByText("Ship it")).toBeInTheDocument();
+    expect(screen.getAllByText("ghost").length).toBeGreaterThan(3);
+    // A ghost comment is not the (ghost) author's: nobody can tell.
+    const gone = screen.getByText("Gone now").closest(".pr-comment")!;
+    expect(within(gone as HTMLElement).queryByText("Author")).toBeNull();
+    const aside = screen.getByRole("complementary", {
+      name: "Pull request details",
+    });
+    expect(
+      within(aside).getAllByRole("img", { name: "Approved" }).length,
+    ).toBeGreaterThan(1);
+  });
+});
+
+describe("a check rollup that could not see every check", () => {
+  /** Codex's repro: check-runs refused, one green commit status left. */
+  const refused: PrWorkspace = {
+    ...workspaceFixture,
+    checks: null,
+    statuses: {
+      state: "success",
+      total_count: 1,
+      statuses: [
+        {
+          id: 4,
+          context: "ci/legacy",
+          state: "success",
+          target_url: null,
+          description: "Build OK",
+        },
+      ],
+    },
+    checksError: "GitHub API 403: Resource not accessible by integration",
+  };
+  const green = prChecks(rich).filter((c) => c.tone === "passing");
+
+  it("never says passed when an endpoint failed", () => {
+    const { summary } = prCheckRollup(refused);
+    expect(summary).toMatchObject({
+      tone: "pending",
+      partial: true,
+      headline: "Checks could not be fully loaded",
+      detail: "1 successful. Some checks could not be loaded.",
+    });
+    expect(summary.headline).not.toMatch(/passed/);
+  });
+
+  it("never says passed when GitHub truncated the list", () => {
+    const summary = summarizeChecks(green, { truncated: true });
+    expect(summary).toMatchObject({
+      tone: "pending",
+      partial: true,
+      headline: "Not all checks are shown",
+      partialReason: "GitHub returned only the first page of checks.",
+    });
+    // total_count 120 against three runs is a truncated answer.
+    expect(
+      prCheckRollup({
+        ...rich,
+        checks: {
+          ...rich.checks!,
+          check_runs: rich.checks!.check_runs.slice(0, 1),
+        },
+      }).summary.partial,
+    ).toBe(true);
+    // Statuses can be truncated too.
+    expect(
+      prCheckRollup({
+        ...workspaceFixture,
+        statuses: { state: "success", statuses: [], total_count: 3 },
+      }).summary.headline,
+    ).toBe("Not all checks are shown");
+  });
+
+  it("still reports a failure it saw, and marks the rest as partial", () => {
+    expect(summarizeChecks(prChecks(rich), { error: "boom" })).toMatchObject({
+      tone: "failing",
+      headline: "1 check failed",
+      partial: true,
+      detail:
+        "1 failing, 1 in progress, 2 successful. Some checks could not be loaded.",
+    });
+  });
+
+  it("does not call a failed read 'No checks reported'", () => {
+    expect(prCheckRollup({ ...refused, statuses: null }).summary).toMatchObject(
+      {
+        tone: "pending",
+        headline: "Checks could not be fully loaded",
+        detail: "Some checks could not be loaded.",
+      },
+    );
+  });
+
+  it("leaves a complete green answer green", () => {
+    expect(prCheckRollup(workspaceFixture).summary).toMatchObject({
+      tone: "passing",
+      partial: false,
+      headline: "All checks have passed",
+    });
+    expect(prCheckRollup(workspaceFixture).summary.partialReason).toBe(
+      undefined,
+    );
+  });
+
+  it("marks Overview, Checks and the sidebar partial — no green beside Merge", async () => {
+    mount(refused);
+    const rollups = await screen.findAllByRole("button", {
+      name: /Checks could not be fully loaded/,
+    });
+    // One in the merge box (Overview), one in the sidebar.
+    expect(rollups).toHaveLength(2);
+    expect(rollups.some((b) => b.closest(".pr-mergebox"))).toBe(true);
+    expect(screen.queryByText("All checks have passed")).toBeNull();
+    const aside = screen.getByRole("complementary", {
+      name: "Pull request details",
+    });
+    expect(
+      within(aside).getByText("Checks could not be fully loaded"),
+    ).toBeInTheDocument();
+    expect(
+      within(aside).getByText(/Some checks could not be loaded/),
+    ).toBeInTheDocument();
+    // No all-green proportion bar for an answer with a hole in it.
+    expect(aside.querySelector(".pr-check-bar")).toBeNull();
+
+    await userEvent.click(screen.getByRole("tab", { name: /Checks/ }));
+    expect(
+      screen.getByRole("heading", { name: "Checks could not be fully loaded" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Resource not accessible/)).toBeInTheDocument();
+    expect(screen.queryByText("All checks have passed")).toBeNull();
+  });
+});
+
+describe("a complete check rollup", () => {
+  it("still draws green, with its proportion bar", async () => {
+    mount(workspaceFixture);
+    const aside = await screen.findByRole("complementary", {
+      name: "Pull request details",
+    });
+    expect(
+      within(aside).getByText("All checks have passed"),
+    ).toBeInTheDocument();
+    expect(aside.querySelector(".pr-check-bar")).not.toBeNull();
+  });
+});
+
+describe("a linked session that has been deleted", () => {
+  it("offers no Open session in the chrome or the sidebar", async () => {
+    const { onOpenThread } = mount(rich, {
+      ...workspacePr,
+      threadId: "t1",
+      threadTitle: "Notify",
+      sessionAvailable: false,
+    });
+    await screen.findByRole("complementary", { name: "Pull request details" });
+    expect(screen.queryByRole("button", { name: "Open session" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /Open coding session/ }),
+    ).toBeNull();
+    expect(screen.queryByText("Linked session")).toBeNull();
+    expect(onOpenThread).not.toHaveBeenCalled();
+  });
+});
+
+describe("file anchors for paths that differ only in punctuation", () => {
+  const twins = ["src/a-b.ts", "src/a/b.ts", "src/a_b.ts", "src/a.b.ts"];
+
+  it("gives every path its own id", () => {
+    const ids = twins.map(fileAnchor);
+    expect(new Set(ids).size).toBe(twins.length);
+    expect(fileAnchor("src/a-b.ts")).toBe("pr-file-src-2f-a-2d-b-2e-ts");
+    expect(fileAnchor("src/a/b.ts")).toBe("pr-file-src-2f-a-2f-b-2e-ts");
+    // Non-ASCII paths stay distinct and valid as ids.
+    expect(fileAnchor("docs/é.md")).not.toBe(fileAnchor("docs/e.md"));
+    expect(fileAnchor("docs/😀.md")).toBe("pr-file-docs-2f--1f600--2e-md");
+    for (const id of ids) expect(id).toMatch(/^[A-Za-z0-9_-]+$/);
+    // A diff body id can never equal some other file's section id.
+    expect(twins.map((f) => `${fileAnchor(f)}-diff`)).not.toContain(
+      fileAnchor("src/a-b.ts-diff"),
+    );
+  });
+
+  it("links each tree entry and disclosure to its own diff", async () => {
+    const scroll = vi.fn(function (this: Element) {
+      return this.id;
+    });
+    Element.prototype.scrollIntoView = scroll;
+    mount({
+      ...rich,
+      files: [
+        { ...rich.files[0], filename: "src/a-b.ts" },
+        { ...rich.files[1], filename: "src/a/b.ts" },
+      ],
+    });
+    await userEvent.click(
+      await screen.findByRole("tab", { name: /Files changed/ }),
+    );
+    const first = screen.getByRole("region", { name: "src/a-b.ts" });
+    const second = screen.getByRole("region", { name: "src/a/b.ts" });
+    expect(first.id).not.toBe(second.id);
+    const toggles = [first, second].map((section) =>
+      within(section)
+        .getByRole("button", { expanded: true })
+        .getAttribute("aria-controls"),
+    );
+    expect(toggles[0]).not.toBe(toggles[1]);
+    for (const id of toggles)
+      expect(document.getElementById(id!)).not.toBeNull();
+    expect(document.getElementById(toggles[0]!)!.closest("section")).toBe(
+      first,
+    );
+    expect(document.getElementById(toggles[1]!)!.closest("section")).toBe(
+      second,
+    );
+
+    const tree = screen.getByRole("navigation", { name: "Changed files" });
+    const links = within(tree).getAllByRole("link");
+    expect(links.map((link) => link.getAttribute("href"))).toEqual(
+      expect.arrayContaining([`#${first.id}`, `#${second.id}`]),
+    );
+    const toSecond = links.find(
+      (link) => link.getAttribute("href") === `#${second.id}`,
+    )!;
+    await userEvent.click(toSecond);
+    const contexts = scroll.mock.contexts;
+    expect(contexts[contexts.length - 1]).toBe(second);
   });
 });

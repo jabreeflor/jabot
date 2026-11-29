@@ -31,9 +31,15 @@ export interface PrUser {
   login: string;
   avatar_url?: string;
 }
+/**
+ * The author of a comment, review or pull request. GitHub answers `null` for
+ * an account that has since been deleted (github.com draws it as "ghost"), so
+ * every reader goes through `accountOf` rather than reaching for `.login`.
+ */
+export type PrAuthor = PrUser | null | undefined;
 export interface PrComment {
   id: number;
-  user: PrUser;
+  user: PrAuthor;
   author_association?: string;
   body: string;
   created_at?: string;
@@ -62,7 +68,7 @@ export interface PrWorkspace {
     mergeable: boolean | null;
     mergeable_state: string;
     html_url: string;
-    user: PrUser;
+    user: PrAuthor;
     head: { sha: string; ref: string };
     base: { ref: string };
     additions: number;

@@ -433,6 +433,11 @@ export interface PullRequest {
   mine?: boolean;
   /** The session that opened it, by name, so a row can say which one. */
   threadTitle?: string;
+  /** Whether that session still exists. The host keeps a deleted session's
+      `threadId` on the linkage row, so the id alone does not mean there is a
+      thread to open — read it through `openableThread`. Absent means the
+      host did not say, which is treated as available. */
+  sessionAvailable?: boolean;
 }
 
 export interface PrDetail {
