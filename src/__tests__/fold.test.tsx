@@ -303,7 +303,7 @@ describe("folding a host-owned thread", () => {
     // one screen guaranteed to have nothing to show.
     await waitFor(() =>
       expect(
-        screen.getByRole("heading", { level: 1, name: "Inbox" }),
+        screen.getByRole("heading", { level: 1, name: "Notifications" }),
       ).toBeInTheDocument(),
     );
   });

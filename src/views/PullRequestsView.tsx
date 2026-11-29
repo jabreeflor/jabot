@@ -26,7 +26,7 @@
 //! what signing in would add rather than blocking the view behind a login.
 
 import { PrWorkspaceView } from "./PrWorkspaceView";
-import { openableThread } from "./pulls";
+import { openableThread, resolvePullRequest } from "./pulls";
 import {
   accountOf,
   peekPrDetail,
@@ -189,6 +189,8 @@ export function prHaystack(pr: PullRequest): string {
 
 export function PullRequestsView({
   pullRequests: given,
+  initialPrId = null,
+  onClearInitialPr,
   loading = false,
   client,
   now,
@@ -202,6 +204,10 @@ export function PullRequestsView({
 }: {
   client?: HostClient | null;
   pullRequests: readonly PullRequest[];
+  /** Open this specific PR workspace directly (e.g. from a Board or Notification link). */
+  initialPrId?: string | null;
+  /** Cleared when navigating back from a deep-linked PR workspace to the list. */
+  onClearInitialPr?: () => void;
   /** The host has not answered yet. Drawn as placeholder rows, not as
       "No pull requests here", which would be a claim nobody has checked. */
   loading?: boolean;
@@ -222,7 +228,11 @@ export function PullRequestsView({
   /** Row actions by id; today `diff`, "open it on GitHub". */
   onAction?: (prId: string, actionId: string) => void;
 }) {
-  const [opened, setSelected] = useState<PullRequest | null>(null);
+  const [opened, setSelected] = useState<PullRequest | null>(() =>
+    !loading && initialPrId
+      ? (resolvePullRequest(given, { id: initialPrId }) ?? null)
+      : null,
+  );
   // The PR page draws the board's *current* row, not the one that was
   // clicked: a poll that learns the session was deleted must take "Open
   // session" off the page that is already open. The clicked row stands in
@@ -262,6 +272,13 @@ export function PullRequestsView({
     () => [...new Set(pullRequests.map((pr) => pr.repo))].sort(),
     [pullRequests],
   );
+  // Sync deep-link target whenever `initialPrId` changes or rows finish loading.
+  useEffect(() => {
+    if (!initialPrId) return;
+    const target = resolvePullRequest(pullRequests, { id: initialPrId });
+    if (target) setSelected(target);
+  }, [initialPrId, pullRequests]);
+
   const repoOptions: SelectOption[] = [
     { value: "all", label: "All repositories" },
     ...repos.map((name) => ({ value: name, label: name })),
@@ -382,6 +399,7 @@ export function PullRequestsView({
         client={client ?? null}
         onBack={(changed) => {
           setSelected(null);
+          onClearInitialPr?.();
           // Going back is instant: the board is already in memory. Only ask
           // GitHub again when this visit changed the PR (merged it, closed
           // it, reviewed it), so the row reflects it straight away.

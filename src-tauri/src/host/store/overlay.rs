@@ -854,12 +854,14 @@ pub fn bot_previews(conn: &Connection) -> Result<HashMap<String, String>, StoreE
 
 /// An event the host answered on the user's behalf is recorded but never
 /// badged — it is an away-log entry, not something the human still owes.
-pub fn mark_inbox_event_read(conn: &Connection, id: &str) -> Result<(), StoreError> {
-    conn.execute(
+/// Returns the actual affected row count (`1` when newly marked read, `0` when
+/// missing or already read).
+pub fn mark_inbox_event_read(conn: &Connection, id: &str) -> Result<usize, StoreError> {
+    let changed = conn.execute(
         "UPDATE inbox_events SET read_at = ?2 WHERE id = ?1 AND read_at IS NULL",
         params![id, now_utc()],
     )?;
-    Ok(())
+    Ok(changed)
 }
 
 /// Mark this thread's newest undismissed card of one kind read.
@@ -899,6 +901,105 @@ pub fn mark_inbox_read(conn: &Connection, thread_id: &str) -> Result<usize, Stor
         params![thread_id, now_utc()],
     )?;
     Ok(changed)
+}
+
+/// Mark every unread, undismissed Inbox event read (JAB-012 "Mark all read").
+pub fn mark_all_inbox_read(conn: &Connection) -> Result<usize, StoreError> {
+    let changed = conn.execute(
+        "UPDATE inbox_events SET read_at = ?1 WHERE read_at IS NULL AND dismissed_at IS NULL",
+        params![now_utc()],
+    )?;
+    Ok(changed)
+}
+
+/// Persist read state for any stable Notification Center item ID (JAB-012).
+///
+/// If the ID matches a row in `inbox_events`, that row's `read_at` is updated
+/// (returning `0` when already read so no duplicate marker is written).
+/// Otherwise — for synthesized schedule fires, pull request items, or live
+/// pending permission/interaction asks — the ID is recorded in
+/// `notification_reads` with `ON CONFLICT DO NOTHING`.
+pub fn mark_notification_read(conn: &Connection, id: &str) -> Result<usize, StoreError> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return Err(StoreError::invalid("notificationId must not be empty"));
+    }
+    let exists_in_inbox: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM inbox_events WHERE id = ?1)",
+        [trimmed],
+        |row| row.get(0),
+    )?;
+    if exists_in_inbox {
+        return mark_inbox_event_read(conn, trimmed);
+    }
+    let changed = conn.execute(
+        "INSERT INTO notification_reads (notification_id, read_at)
+         VALUES (?1, ?2)
+         ON CONFLICT(notification_id) DO NOTHING",
+        params![trimmed, now_utc()],
+    )?;
+    Ok(changed)
+}
+
+/// Every non-`inbox_events` notification ID the user has marked read (JAB-012).
+pub fn list_notification_reads(conn: &Connection) -> Result<Vec<String>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT notification_id FROM notification_reads ORDER BY read_at DESC, notification_id ASC",
+    )?;
+    let rows = stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<Vec<String>, _>>()?;
+    Ok(rows)
+}
+
+/// Apply a bulk `inbox/markRead` batch atomically in a single SQLite
+/// transaction (JAB-012).
+///
+/// Validates every supplied ID before opening the transaction so a rejected
+/// batch writes zero rows, and commits all updates together so a mid-batch
+/// SQLite failure rolls back the entire batch.
+pub fn mark_inbox_reads_batch(
+    conn: &Connection,
+    mark_all: bool,
+    notification_ids: &[&str],
+    event_id: Option<&str>,
+) -> Result<usize, StoreError> {
+    let mut validated_notifs = Vec::with_capacity(notification_ids.len());
+    for id in notification_ids {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            return Err(StoreError::invalid(
+                "notificationIds must not contain empty values",
+            ));
+        }
+        validated_notifs.push(trimmed);
+    }
+    let validated_event = match event_id {
+        Some(id) => {
+            let trimmed = id.trim();
+            if trimmed.is_empty() {
+                return Err(StoreError::invalid("eventId must not be empty"));
+            }
+            Some(trimmed)
+        }
+        None => None,
+    };
+
+    let tx = conn.unchecked_transaction()?;
+    let mut updated = 0usize;
+    if mark_all {
+        updated += mark_all_inbox_read(&tx)?;
+    }
+    for id in validated_notifs {
+        updated += mark_notification_read(&tx, id)?;
+    }
+    if !mark_all {
+        if let Some(id) = validated_event {
+            updated += mark_inbox_event_read(&tx, id)?;
+        }
+    }
+    tx.commit()?;
+    Ok(updated)
 }
 
 /// One receipt per thread; a re-spawn overwrites it because the live session is

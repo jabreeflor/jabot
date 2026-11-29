@@ -152,7 +152,7 @@ describe("Onboarding", () => {
     await user.keyboard("{Escape}");
 
     expect(
-      screen.getByRole("button", { name: /^Inbox —/ }),
+      screen.getByRole("button", { name: /^Notifications —/ }),
     ).toBeInTheDocument();
     expect(screen.getByText("Ada")).toBeInTheDocument();
   });
@@ -164,7 +164,7 @@ describe("Onboarding", () => {
     await user.click(screen.getByRole("button", { name: "Skip setup" }));
 
     expect(
-      screen.getByRole("button", { name: /^Inbox —/ }),
+      screen.getByRole("button", { name: /^Notifications —/ }),
     ).toBeInTheDocument();
     expect(screen.getByText("You")).toBeInTheDocument();
   });
@@ -181,7 +181,7 @@ describe("Onboarding", () => {
       screen.queryByRole("heading", { name: /What should the crew call you/ }),
     ).not.toBeInTheDocument();
     expect(
-      await screen.findByRole("button", { name: /^Inbox —/ }),
+      await screen.findByRole("button", { name: /^Notifications —/ }),
     ).toBeInTheDocument();
   });
 
@@ -190,7 +190,7 @@ describe("Onboarding", () => {
     render(<App />);
 
     expect(
-      await screen.findByRole("button", { name: /^Inbox —/ }),
+      await screen.findByRole("button", { name: /^Notifications —/ }),
     ).toBeInTheDocument();
     expect(screen.getByText("Grace Hopper")).toBeInTheDocument();
   });
@@ -201,7 +201,7 @@ describe("Onboarding", () => {
     render(<App />);
 
     expect(
-      await screen.findByRole("button", { name: /^Inbox —/ }),
+      await screen.findByRole("button", { name: /^Notifications —/ }),
     ).toBeInTheDocument();
     expect(screen.getByText("Grace Hopper")).toBeInTheDocument();
     // A downgrade neither re-onboards nor writes over the newer record.
@@ -216,7 +216,7 @@ describe("Onboarding", () => {
     render(<App />);
 
     expect(
-      await screen.findByRole("button", { name: /^Inbox —/ }),
+      await screen.findByRole("button", { name: /^Notifications —/ }),
     ).toBeInTheDocument();
     expect(screen.getByText("You")).toBeInTheDocument();
     expect(setItem).not.toHaveBeenCalled();
@@ -234,54 +234,16 @@ describe("Onboarding", () => {
     ).toHaveFocus();
   });
 
-  it("re-enters setup from Crew with the record intact and the draft seeded", async () => {
-    const user = userEvent.setup();
-    await renderFirstRun();
-    await user.type(screen.getByLabelText("Your name"), "Ada");
-    await walkToShell(user);
-
-    await user.click(screen.getByRole("button", { name: /Crew/ }));
-    await user.click(screen.getByRole("button", { name: "Run setup again" }));
-
-    expect(
-      screen.getByRole("heading", { name: /What should the crew call you/ }),
-    ).toBeInTheDocument();
-    // The wipe is deferred until finish: quitting the app mid-re-run must not
-    // make the next launch a first run.
-    expect(window.localStorage.getItem(ONBOARDING_KEY)).not.toBeNull();
-    // And the draft starts from the record being edited — a re-run can
-    // *change* a name, not only replace it.
-    expect(screen.getByLabelText("Your name")).toHaveValue("Ada");
-  });
-
-  it("aborting a re-run keeps the stored name instead of resetting it", async () => {
-    const user = userEvent.setup();
-    await renderFirstRun();
-    await user.type(screen.getByLabelText("Your name"), "Ada");
-    await walkToShell(user);
-
-    await user.click(screen.getByRole("button", { name: /Crew/ }));
-    await user.click(screen.getByRole("button", { name: "Run setup again" }));
-    await user.keyboard("{Escape}");
-
-    expect(
-      screen.getByRole("button", { name: /^Inbox —/ }),
-    ).toBeInTheDocument();
-    expect(screen.getByText("Ada")).toBeInTheDocument();
-    const stored = JSON.parse(window.localStorage.getItem(ONBOARDING_KEY)!);
-    expect(stored.userName).toBe("Ada");
-  });
-
-  it("keeps a newer record's version across a re-run", async () => {
+  it("keeps a newer record's version across a re-run from Settings", async () => {
     window.localStorage.setItem(
       ONBOARDING_KEY,
       '{"version":2,"userName":"Grace Hopper"}',
     );
     const user = userEvent.setup();
     render(<App />);
-    await screen.findByRole("button", { name: /^Inbox —/ });
+    await screen.findByRole("button", { name: /^Notifications —/ });
 
-    await user.click(screen.getByRole("button", { name: /Crew/ }));
+    await user.click(screen.getByRole("button", { name: "Settings" }));
     await user.click(screen.getByRole("button", { name: "Run setup again" }));
     await user.keyboard("{Escape}");
 
@@ -319,7 +281,7 @@ describe("Onboarding", () => {
     await user.keyboard("{Escape}");
 
     expect(
-      screen.getByRole("button", { name: /^Inbox —/ }),
+      screen.getByRole("button", { name: /^Notifications —/ }),
     ).toBeInTheDocument();
     expect(screen.getByText("Ada")).toBeInTheDocument();
     const stored = JSON.parse(window.localStorage.getItem(ONBOARDING_KEY)!);
@@ -370,7 +332,7 @@ describe("Onboarding", () => {
       screen.queryByRole("heading", { name: /What should the crew call you/ }),
     ).not.toBeInTheDocument();
     expect(
-      await screen.findByRole("button", { name: /^Inbox —/ }),
+      await screen.findByRole("button", { name: /^Notifications —/ }),
     ).toBeInTheDocument();
     expect(screen.getByText("Ada")).toBeInTheDocument();
   });

@@ -24,6 +24,7 @@ import {
   openableThread,
   POLL_IDLE_MS,
   prRow,
+  resolvePullRequest,
   usePullRequests,
 } from "../views/pulls";
 import type {
@@ -285,6 +286,42 @@ describe("folding the two boards into one list", () => {
   it("is the linked board alone before anything else has answered", () => {
     const linked = [prRow(wire())];
     expect(mergeBoards(linked, null)).toEqual(linked);
+  });
+
+  it("resolves saved PR references by exact ID, URL, canonical provider key, or repo#number", () => {
+    const merged = mergeBoards(
+      [prRow(wire({ id: "pr-db-1" }))],
+      [mineRow(mineWire({ repo: "jabreeflor/jabot", number: 23 }))],
+    );
+    expect(resolvePullRequest(merged, { id: "pr-db-1" })?.id).toBe("pr-db-1");
+    expect(
+      resolvePullRequest(merged, {
+        id: "github:jabreeflor/jabot#23",
+        url: "https://github.com/jabreeflor/jabot/pull/23/",
+      })?.id,
+    ).toBe("pr-db-1");
+    expect(
+      resolvePullRequest(merged, {
+        id: "github:jabreeflor/jabot#23",
+      })?.id,
+    ).toBe("pr-db-1");
+    expect(
+      resolvePullRequest(merged, {
+        id: "mine:jabreeflor/jabot#23",
+      })?.id,
+    ).toBe("pr-db-1");
+    expect(
+      resolvePullRequest(merged, {
+        id: "old-db-id",
+        label: "jabreeflor/jabot#23",
+      })?.id,
+    ).toBe("pr-db-1");
+    expect(
+      resolvePullRequest(merged, {
+        id: "pr-missing",
+        label: "jabreeflor/jabot#999",
+      }),
+    ).toBeUndefined();
   });
 });
 

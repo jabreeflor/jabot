@@ -3,17 +3,11 @@
 //! what these are (#6: every bot has one conversation that lives as long as it
 //! does, and clicking a face opens it).
 //!
-//! It was a grid of faces, three across, for as long as the crew was small
-//! enough to choose by recognition alone. Recognition still picks the *bot*;
-//! it says nothing about the *conversation*, so a face on its own could not
-//! answer the question the sidebar is actually asked — which of these is
-//! waiting on me, and about what. A row has somewhere to put that answer.
-//!
 //! Chief stays first and keeps a wider face, because it is the one bot you
-//! talk to about the others. The Crew row is last, so "manage the crew" is
-//! where the crew is rather than in a menu.
+//! talk to about the others. Advanced bot settings live behind the gear icon
+//! inside each bot's own chat header rather than a separate Crew screen.
 
-import { Avatar, CrewAvatar } from "./avatar";
+import { Avatar } from "./avatar";
 import { PlusIcon } from "./Icon";
 import type { Bot, Selection } from "./types";
 
@@ -21,13 +15,11 @@ export function BotStrip({
   bots,
   selection,
   onSelectBot,
-  onOpenCrew,
   onAddBot,
 }: {
   bots: readonly Bot[];
   selection: Selection;
   onSelectBot: (botId: string) => void;
-  onOpenCrew: () => void;
   /** Chat-first create: opens a shaping thread, not the editor form. */
   onAddBot?: () => void;
 }) {
@@ -64,19 +56,6 @@ export function BotStrip({
           </span>
         </button>
       )}
-      <button
-        type="button"
-        className="bot-row"
-        aria-label="Crew"
-        aria-current={selection.view === "crew"}
-        onClick={onOpenCrew}
-      >
-        <CrewAvatar />
-        <span className="who">
-          <span className="nm">Crew</span>
-          <span className="say">Advanced edit</span>
-        </span>
-      </button>
     </div>
   );
 }

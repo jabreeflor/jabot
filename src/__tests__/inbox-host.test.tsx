@@ -119,6 +119,12 @@ const reopened: ThreadStateResult = {
 };
 
 const inbox = vi.fn<() => Promise<InboxListResult>>();
+const markInboxRead =
+  vi.fn<(p: unknown) => Promise<{ updated: number; unread: number }>>();
+const listSchedules =
+  vi.fn<() => Promise<{ schedules: import("../host").ScheduleView[] }>>();
+const listPullRequests =
+  vi.fn<() => Promise<{ pullRequests: import("../host").PullRequestView[] }>>();
 const pendingPermissions = vi.fn<() => Promise<PermissionPendingResult>>();
 const reopenThread = vi.fn<(p: unknown) => Promise<ThreadStateResult>>();
 const archiveThread = vi.fn<(p: unknown) => Promise<ThreadStateResult>>();
@@ -134,6 +140,9 @@ function client(): HostClient {
     deviceId: "dev-1",
     listFolders: vi.fn(async () => FOLDERS),
     inbox,
+    markInboxRead,
+    listSchedules,
+    listPullRequests,
     pendingPermissions,
     reopenThread,
     archiveThread,
@@ -157,6 +166,9 @@ function client(): HostClient {
 beforeEach(() => {
   handlers.clear();
   inbox.mockReset().mockResolvedValue(INBOX);
+  markInboxRead.mockReset().mockResolvedValue({ updated: 1, unread: 0 });
+  listSchedules.mockReset().mockResolvedValue({ schedules: [] });
+  listPullRequests.mockReset().mockResolvedValue({ pullRequests: [] });
   pendingPermissions.mockReset().mockResolvedValue(NO_ASKS);
   reopenThread.mockReset().mockResolvedValue(reopened);
   archiveThread
@@ -177,9 +189,9 @@ async function openInbox() {
   render(<App />);
   await screen.findByRole("button", { name: "Settings" });
   await userEvent.click(
-    await screen.findByRole("button", { name: /^Inbox —/ }),
+    await screen.findByRole("button", { name: /^Notifications/ }),
   );
-  return screen.getByRole("heading", { level: 1, name: "Inbox" });
+  return screen.getByRole("heading", { level: 1, name: "Notifications" });
 }
 
 /**
@@ -215,14 +227,104 @@ describe("the Inbox on real data", () => {
     expect(screen.queryByText("Weekly digest draft ready")).toBeNull();
   });
 
-  it("badges the nav with the host's count, not its own tally of the rows", async () => {
-    render(<App />);
+  it("derives the bell badge count from the unified feed and persists read state across view switches", async () => {
+    const persistedReads = new Set<string>();
+    listSchedules.mockResolvedValue({
+      schedules: [
+        {
+          scheduleId: "sched-1",
+          botId: "chief",
+          botName: "Chief",
+          name: "Morning digest",
+          cron: "0 9 * * *",
+          prompt: "Summarize",
+          enabled: true,
+          catchUp: "once",
+          recentFires: [
+            {
+              fireId: "fire-live",
+              scheduleId: "sched-1",
+              dueAt: "2026-08-20T13:55:00Z",
+              firedAt: "2026-08-20T13:55:00Z",
+              state: "delivered",
+              caughtUp: false,
+              skippedCount: 0,
+              detail: "Delivered digest",
+            },
+          ],
+          createdAt: "2026-08-20T10:00:00Z",
+          updatedAt: "2026-08-20T13:55:00Z",
+        },
+      ],
+    });
+    inbox.mockImplementation(async () => ({
+      ...INBOX,
+      readIds: [...persistedReads],
+    }));
+    markInboxRead.mockImplementation(async (raw: unknown) => {
+      const p = raw as { notificationId?: string; notificationIds?: string[] };
+      if (p.notificationId) persistedReads.add(p.notificationId);
+      for (const id of p.notificationIds ?? []) persistedReads.add(id);
+      return { updated: 1, unread: 2 };
+    });
 
-    // Three: what `count_unread_inbox` answered. A renderer-side count of the
-    // "needs you" kinds in the same list would say one, and the phone — which
-    // has always drawn `unread` — would then disagree with the Mac.
+    await openInbox();
+
+    // 2 unread inbox events + 1 unread synthesized schedule fire = 3 waiting.
     expect(
-      await screen.findByRole("button", { name: "Inbox — 3 waiting" }),
+      await screen.findByRole("button", {
+        name: /^Notifications — 3 waiting \(1 action required\)/,
+      }),
+    ).toBeInTheDocument();
+
+    // Mark the synthesized schedule notification read -> persists to host.
+    await userEvent.click(
+      screen.getByRole("button", { name: 'Mark "Morning digest" read' }),
+    );
+    await waitFor(() =>
+      expect(markInboxRead).toHaveBeenCalledWith({
+        notificationId: "schedule:sched-1:fire-live",
+      }),
+    );
+
+    // Bell count drops to 2 immediately.
+    expect(
+      await screen.findByRole("button", {
+        name: /^Notifications — 2 waiting \(1 action required\)/,
+      }),
+    ).toBeInTheDocument();
+
+    // Switch away to Schedules and back to Notifications -> stays read!
+    await userEvent.click(screen.getByRole("button", { name: "Schedules" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Notifications/ }),
+    );
+    expect(
+      screen.queryByRole("button", { name: 'Mark "Morning digest" read' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("reconciles failed mark-read writes without falsely updating read state or bell count", async () => {
+    markInboxRead.mockRejectedValueOnce(new Error("sqlite busy"));
+    await openInbox();
+    await screen.findByText("Sidebar overflow fix finished");
+
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: 'Mark "Sidebar overflow fix finished" read',
+      }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("sqlite busy");
+    // Item remains unread and Bell still reflects 2 waiting.
+    expect(
+      screen.getByRole("button", {
+        name: 'Mark "Sidebar overflow fix finished" read',
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", {
+        name: /^Notifications — 2 waiting/,
+      }),
     ).toBeInTheDocument();
   });
 
@@ -288,7 +390,7 @@ describe("the Inbox on real data", () => {
       await screen.findByText("Nightly NAS backup failed"),
     ).toBeInTheDocument();
     expect(
-      await screen.findByRole("button", { name: "Inbox — 4 waiting" }),
+      await screen.findByRole("button", { name: /^Notifications — 1 waiting/ }),
     ).toBeInTheDocument();
   });
 

@@ -28,6 +28,9 @@ import { SettingsView } from "../views/SettingsView";
 import { ChatView } from "../views/ChatView";
 import { ThreadView } from "../views/ThreadView";
 import { PullRequestsView } from "../views/PullRequestsView";
+import { InboxView } from "../views/InboxView";
+import { BoardView } from "../views/BoardView";
+import { initialBoardFixtures } from "../views/board";
 import { PrWorkspaceView } from "../views/PrWorkspaceView";
 import type { HostClient } from "../host";
 import {
@@ -257,12 +260,14 @@ describe("primary views", () => {
         folders={FOLDERS}
         selection={{ view: "bot", botId: "chief" } as Selection}
         inboxCount={2}
+        actionRequiredCount={1}
+        boardCount={3}
         openPrCount={4}
         userName="Jabree Flor"
         hostLine="This Mac · v0.1.0"
         onSelectBot={vi.fn()}
         onSelectThread={vi.fn()}
-        onOpenCrew={vi.fn()}
+        onOpenBoard={vi.fn()}
         onOpenInbox={vi.fn()}
         onOpenPullRequests={vi.fn()}
         onOpenSchedules={vi.fn()}
@@ -430,6 +435,75 @@ describe("primary views", () => {
     await userEvent.click(screen.getByRole("button", { name: /Harness:/ }));
     expect(
       screen.getByRole("option", { name: /Claude Code/ }),
+    ).toBeInTheDocument();
+    await expectNoSeriousA11yViolations(container);
+  });
+
+  it("Bell Notification Center has no critical or serious violations", async () => {
+    const { container } = render(
+      <InboxView
+        cards={[
+          {
+            id: "ask-1",
+            threadId: "auth",
+            kind: "permission",
+            title: "Run npm test",
+            summary: "Agent requested permission to run tests",
+            createdAt: "2026-08-20T14:20:00Z",
+            source: { type: "code" },
+            detail: {
+              path: "npm test",
+              bullets: [],
+              actions: [
+                { id: "ask:allow", label: "Allow once", primary: true },
+                { id: "reopen", label: "Open thread" },
+              ],
+            },
+          },
+          {
+            id: "done-1",
+            threadId: "sidebar",
+            kind: "done",
+            title: "Sidebar reshape completed",
+            summary: "jabot-app · all checks green",
+            createdAt: "2026-08-20T14:00:00Z",
+            source: { type: "bot", name: "Chief", color: "b-teal" },
+          },
+        ]}
+        pullRequests={PRS}
+        now={NOW}
+        onOpenThread={vi.fn()}
+        onOpenSchedules={vi.fn()}
+        onOpenPullRequests={vi.fn()}
+        onAction={vi.fn()}
+        onMarkRead={vi.fn()}
+        onMarkAllRead={vi.fn()}
+      />,
+    );
+
+    await expectNoSeriousA11yViolations(container);
+  });
+
+  it("Kanban Board and its card modal have no critical or serious violations", async () => {
+    const { container } = render(
+      <BoardView
+        cards={initialBoardFixtures()}
+        threads={[THREAD]}
+        pullRequests={PRS}
+        onCreate={vi.fn(async () => undefined)}
+        onUpdate={vi.fn(async () => undefined)}
+        onMove={vi.fn(async () => undefined)}
+        onDelete={vi.fn(async () => undefined)}
+        onOpenThread={vi.fn()}
+        onOpenPullRequests={vi.fn()}
+      />,
+    );
+
+    await expectNoSeriousA11yViolations(container);
+
+    await userEvent.click(screen.getByRole("button", { name: "New card" }));
+    expect(
+      screen.getByRole("dialog", { name: "New board card" }),
     ).toBeInTheDocument();
     await expectNoSeriousA11yViolations(container);
   });

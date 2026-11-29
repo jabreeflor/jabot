@@ -6,17 +6,19 @@ use serde_json::Value;
 use super::protocol::error::RpcError;
 use super::protocol::jsonrpc::{JsonRpcRequest, JsonRpcResponse};
 use super::protocol::methods::{
-    CrewCreateParams, CrewDraftDismissParams, CrewDraftGetParams, CrewDraftSaveParams,
-    CrewRefParams, CrewUpdateParams, FolderRefParams, FolderRegisterParams, FolderUpdateParams,
-    GithubLoginParams, GithubStatusParams, HarnessDoctorParams, HelloParams, InboxListParams,
+    BoardCreateParams, BoardDeleteParams, BoardUpdateParams, CrewCreateParams,
+    CrewDraftDismissParams, CrewDraftGetParams, CrewDraftSaveParams, CrewRefParams,
+    CrewUpdateParams, FolderRefParams, FolderRegisterParams, FolderUpdateParams, GithubLoginParams,
+    GithubStatusParams, HarnessDoctorParams, HelloParams, InboxListParams, InboxMarkReadParams,
     PermissionPendingParams, PermissionReplyParams, PromptParams, ResumeFromParams,
     SessionCancelParams, ThreadBranchParams, ThreadFoldParams, ThreadGitCommitParams,
     ThreadGitParams, ThreadOpenParams, ThreadReactParams, ThreadRefParams, ThreadRepoParams,
     ThreadSetModelParams, ThreadSourceAddParams, ThreadSourceRefParams, ThreadTranscriptParams,
-    ToolRefParams, CREW_CREATE, CREW_DRAFTS, CREW_DRAFT_DISMISS, CREW_DRAFT_GET, CREW_DRAFT_SAVE,
-    CREW_LIST, CREW_REMOVE, CREW_THREAD, CREW_UPDATE, FOLDER_FORGET, FOLDER_LIST, FOLDER_REGISTER,
-    FOLDER_UPDATE, GITHUB_LOGIN, GITHUB_STATUS, HARNESS_DOCTOR, HARNESS_INSTALL, HARNESS_LIST,
-    HOST_HEALTH, HOST_HELLO, INBOX_LIST, NOTIFY_STATUS, PERMISSION_PENDING, PERMISSION_REPLY,
+    ToolRefParams, BOARD_CREATE, BOARD_DELETE, BOARD_LIST, BOARD_UPDATE, CREW_CREATE, CREW_DRAFTS,
+    CREW_DRAFT_DISMISS, CREW_DRAFT_GET, CREW_DRAFT_SAVE, CREW_LIST, CREW_REMOVE, CREW_THREAD,
+    CREW_UPDATE, FOLDER_FORGET, FOLDER_LIST, FOLDER_REGISTER, FOLDER_UPDATE, GITHUB_LOGIN,
+    GITHUB_STATUS, HARNESS_DOCTOR, HARNESS_INSTALL, HARNESS_LIST, HOST_HEALTH, HOST_HELLO,
+    INBOX_LIST, INBOX_MARK_READ, NOTIFY_STATUS, PERMISSION_PENDING, PERMISSION_REPLY,
     SESSION_CANCEL, SESSION_PROMPT, SUPERVISOR_STATUS, SYNC_RESUME_FROM, THREAD_ARCHIVE,
     THREAD_BRANCH, THREAD_DELETE, THREAD_FOLD, THREAD_GIT_COMMIT, THREAD_GIT_DIFF, THREAD_GIT_PUSH,
     THREAD_OPEN, THREAD_REACT, THREAD_REOPEN, THREAD_REPO_ATTACH, THREAD_REPO_DETACH,
@@ -271,6 +273,33 @@ fn handle(session: &mut HostSession, request: &JsonRpcRequest) -> Result<Value, 
             session.require_hello()?;
             let params: InboxListParams = parse_params_or_default(request.params.as_ref())?;
             to_value(session.inbox_list(params)?)
+        }
+        INBOX_MARK_READ => {
+            session.require_hello()?;
+            let params: InboxMarkReadParams = parse_params_or_default(request.params.as_ref())?;
+            to_value(session.inbox_mark_read(params)?)
+        }
+        BOARD_LIST => {
+            session.require_hello()?;
+            to_value(session.board_list()?)
+        }
+        BOARD_CREATE => {
+            session.require_hello()?;
+            let params: BoardCreateParams = parse_params(request.params.as_ref())?;
+            params.validate()?;
+            to_value(session.board_create(params)?)
+        }
+        BOARD_UPDATE => {
+            session.require_hello()?;
+            let params: BoardUpdateParams = parse_params(request.params.as_ref())?;
+            params.validate()?;
+            to_value(session.board_update(params)?)
+        }
+        BOARD_DELETE => {
+            session.require_hello()?;
+            let params: BoardDeleteParams = parse_params(request.params.as_ref())?;
+            params.validate()?;
+            to_value(session.board_delete(params)?)
         }
         // #27. No params: "can you ring me, and for what" is a property of the
         // machine, not of a thread.

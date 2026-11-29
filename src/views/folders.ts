@@ -195,12 +195,18 @@ export function useHostThread(
     client
       .threadState({ threadId })
       .then((state) => {
-        if (!cancelled) setThread(threadRowFromState(state));
+        if (cancelled) return;
+        if (state.state === "deleted" || Boolean(state.deletedAt)) {
+          setThread(null);
+          return;
+        }
+        setThread(threadRowFromState(state));
       })
       .catch(() => {
         // A thread the host does not have is a real answer, not a failure:
         // it is a fixture row, or one that has been deleted. Staying null
         // keeps the existing behaviour for both.
+        if (!cancelled) setThread(null);
       });
     return () => {
       cancelled = true;
@@ -212,13 +218,19 @@ export function useHostThread(
 
 /** `thread/state` in the shape the sidebar and the thread view already read. */
 function threadRowFromState(state: ThreadStateResult): ThreadSummary {
+  const overlay: ThreadState =
+    state.state === "folded" ||
+    state.state === "resurfaced" ||
+    state.state === "archived"
+      ? state.state
+      : "active";
   return {
     id: state.threadId,
     folderId: state.folderId ?? null,
     botId: state.botId ?? null,
     harnessId: state.harnessId,
     title: state.title,
-    state: sidebarState(state.state),
+    state: overlay,
     foldPolicy: state.foldPolicy,
     runState: state.latestRun?.state ?? null,
   };

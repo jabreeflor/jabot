@@ -182,9 +182,11 @@ test.describe("questions and plans from an agent's extensions", () => {
       .toBe(2);
 
     await openConnectedApp(page, jabot.baseURL);
-    // The nav entry, not a thread whose title happens to start with "Inbox".
-    await page.getByRole("button", { name: /^Inbox(\s—.*)?$/ }).click();
-    await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
+    // The bell button, not a thread whose title happens to mention Notifications.
+    await page.getByRole("button", { name: /^Notifications(\s—.*)?$/ }).click();
+    await expect(
+      page.getByRole("heading", { name: "Notifications" }),
+    ).toBeVisible();
     await expect(page.getByText("Question", { exact: true })).toBeVisible();
     await expect(page.getByText("Plan review", { exact: true })).toBeVisible();
     // Never a permission pill.

@@ -55,11 +55,22 @@ export function SearchIcon({ className }: IconProps) {
   );
 }
 
-export function NewChatIcon({ className }: IconProps) {
+export function BellIcon({ className }: IconProps) {
   return (
     <Stroke className={className} width={1.8}>
-      <path d="M11 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" />
-      <path d="M18.4 2.6a2.1 2.1 0 0 1 3 3L13 14l-4 1 1-4Z" />
+      <path d="M18 8a6 6 0 1 0-12 0c0 6-2.5 7.5-2.5 7.5h17S18 14 18 8Z" />
+      <path d="M10.2 19.5a2 2 0 0 0 3.6 0" />
+    </Stroke>
+  );
+}
+
+/** Three-column kanban board glyph for the in-app Board view (JAB-015). */
+export function BoardIcon({ className }: IconProps) {
+  return (
+    <Stroke className={className} width={1.8}>
+      <rect x="3" y="4" width="18" height="16" rx="2.5" />
+      <path d="M9 4v16" />
+      <path d="M15 4v16" />
     </Stroke>
   );
 }

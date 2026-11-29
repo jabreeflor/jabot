@@ -13,6 +13,10 @@ import {
   type InteractionReplyResult,
 } from "./protocol";
 import {
+  BOARD_CREATE,
+  BOARD_DELETE,
+  BOARD_LIST,
+  BOARD_UPDATE,
   CREW_CREATE,
   CREW_DRAFTS,
   CREW_DRAFT_DISMISS,
@@ -37,6 +41,7 @@ import {
   HOST_HELLO,
   HOST_RPC_EVENT,
   INBOX_LIST,
+  INBOX_MARK_READ,
   JSONRPC_VERSION,
   NOTIFICATION_ACTIVATED_EVENT,
   NOTIFY_STATUS,
@@ -87,6 +92,12 @@ import {
   TOOLS_CONNECT,
   TOOLS_DISCONNECT,
   TOOLS_LIST,
+  type BoardCardView,
+  type BoardCreateParams,
+  type BoardDeleteParams,
+  type BoardDeleteResult,
+  type BoardListResult,
+  type BoardUpdateParams,
   type BotView,
   type ScheduleCreateParams,
   type SettingsSetParams,
@@ -128,6 +139,8 @@ import {
   type JsonRpcRequest,
   type InboxListParams,
   type InboxListResult,
+  type InboxMarkReadParams,
+  type InboxMarkReadResult,
   type NotificationActivated,
   type NotifyStatusResult,
   type JsonRpcResponse,
@@ -204,6 +217,7 @@ export type NotificationHandler = (notification: JsonRpcNotification) => void;
 export interface HostTransport {
   request(request: JsonRpcRequest): Promise<JsonRpcResponse>;
   subscribe(handler: NotificationHandler): Promise<() => void>;
+  close?(): void;
 }
 
 /**
@@ -292,6 +306,7 @@ export class HostClient {
     this.unlisten?.();
     this.unlisten = null;
     this.notificationHandlers.clear();
+    this.transport.close?.();
   }
 
   onNotification(handler: NotificationHandler): () => void {
@@ -764,6 +779,30 @@ export class HostClient {
     return this.request<DeviceRevokeResult>(DEVICE_REVOKE, params);
   }
 
+  /** Mark one Inbox event or all unread events read (JAB-012). */
+  async markInboxRead(
+    params: InboxMarkReadParams,
+  ): Promise<InboxMarkReadResult> {
+    return this.request<InboxMarkReadResult>(INBOX_MARK_READ, params);
+  }
+
+  /** In-app Kanban Board CRUD (JAB-015). */
+  async listBoardCards(): Promise<BoardListResult> {
+    return this.request<BoardListResult>(BOARD_LIST);
+  }
+
+  async createBoardCard(params: BoardCreateParams): Promise<BoardCardView> {
+    return this.request<BoardCardView>(BOARD_CREATE, params);
+  }
+
+  async updateBoardCard(params: BoardUpdateParams): Promise<BoardCardView> {
+    return this.request<BoardCardView>(BOARD_UPDATE, params);
+  }
+
+  async deleteBoardCard(params: BoardDeleteParams): Promise<BoardDeleteResult> {
+    return this.request<BoardDeleteResult>(BOARD_DELETE, params);
+  }
+
   private async request<T>(method: string, params?: unknown): Promise<T> {
     const request: JsonRpcRequest = {
       jsonrpc: JSONRPC_VERSION,
@@ -805,17 +844,24 @@ export async function onNotificationActivated(
   }
 }
 
-export async function connectHost(): Promise<{
+export async function connectHost(
+  transport: HostTransport = defaultTransport(),
+): Promise<{
   client: HostClient;
   hello: HelloResult;
 }> {
-  const client = new HostClient();
+  const client = new HostClient(transport);
   try {
     await client.connect();
   } catch {
     // Preview / unit builds may not have a Tauri event bus. Requests still work
     // through `invoke` when the webview is hosted by the app.
   }
-  const hello = await client.hello();
-  return { client, hello };
+  try {
+    const hello = await client.hello();
+    return { client, hello };
+  } catch (err) {
+    client.disconnect();
+    throw err;
+  }
 }
