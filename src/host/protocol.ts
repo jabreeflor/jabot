@@ -107,6 +107,7 @@ export const TOOLS_LIST = "tools/list";
 export const TOOLS_CONNECT = "tools/connect";
 export const TOOLS_DISCONNECT = "tools/disconnect";
 export const FOLDER_LIST = "folder/list";
+export const FOLDER_SCRATCH = "folder/scratch";
 export const FOLDER_REGISTER = "folder/register";
 export const FOLDER_UPDATE = "folder/update";
 /** App-wide preferences (#26). The idle timeout was an env var on the host
@@ -150,6 +151,17 @@ export const SYNC_RESUME_FROM = "sync/resumeFrom";
 /** A new Inbox card on a thread that did *not* resurface — a schedule firing
     on an active standing thread moves nothing in the sidebar (#25). */
 export const INBOX_EVENT = "inbox/event";
+/** Host-wide hint that a thread was opened, mutated, or changed harness/bot
+    participation (JAB-017, JAB-019). */
+export const THREAD_CHANGED = "thread/changed";
+
+export interface ThreadChangedParams {
+  hostId: string;
+  threadId: string;
+  kind: string;
+  folderId?: string;
+  botId?: string;
+}
 
 export type RequestId = number | string | null;
 
@@ -500,6 +512,8 @@ export interface ThreadOpenParams {
   /** Host-selected `provider/model` for harnesses that expose one. */
   /** Omitted inherits the saved pin. An empty string explicitly selects Harness default. */
   model?: string;
+  /** Additional participating harness ids for multi-harness threads (JAB-019). */
+  harnesses?: string[];
 }
 
 /** Pick the model for an existing thread. Empty / omitted is the harness default. */
@@ -659,6 +673,8 @@ export interface ThreadStateResult {
       has to guess. */
   hostId?: string;
   harnessId: string;
+  /** All participating harnesses on this thread in first-seen order (JAB-019). */
+  harnesses?: string[];
   /** Host-selected model from `runtime_json`, when one is pinned. */
   model?: string;
   folderId?: string;
@@ -1046,7 +1062,11 @@ export interface FolderThreadView {
   threadId: string;
   folderId?: string;
   botId?: string;
+  /** All bots associated with this thread (own `botId` + handoffs) (JAB-018). */
+  botIds?: string[];
   harnessId: string;
+  /** All participating harnesses on this thread in first-seen order (JAB-019). */
+  harnesses?: string[];
   title: string;
   state: ThreadOverlayState;
   foldPolicy: FoldPolicy;
@@ -1082,6 +1102,14 @@ export interface FolderView {
 
 export interface FolderListResult {
   folders: FolderView[];
+  /** Active and resurfaced non-standing threads without a registered folder (JAB-017). */
+  unfolderedThreads?: FolderThreadView[];
+  /** Archived non-standing threads, foldered or unfoldered (JAB-018). */
+  archivedThreads?: FolderThreadView[];
+}
+
+export interface FolderScratchResult {
+  path: string;
 }
 
 /** Register a directory the user picked. The host probes git once, here. */

@@ -110,6 +110,7 @@ impl HostSession {
             use_checkout: Some(true),
             base_ref: None,
             model: None,
+            harnesses: None,
         })
     }
 

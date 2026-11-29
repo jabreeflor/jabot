@@ -32,6 +32,7 @@ import {
   FOLDER_FORGET,
   FOLDER_LIST,
   FOLDER_REGISTER,
+  FOLDER_SCRATCH,
   FOLDER_UPDATE,
   GITHUB_LOGIN,
   GITHUB_STATUS,
@@ -133,6 +134,7 @@ import {
   type FolderListResult,
   type FolderRefParams,
   type FolderRegisterParams,
+  type FolderScratchResult,
   type FolderUpdateParams,
   type FolderView,
   type GithubLoginParams,
@@ -656,6 +658,11 @@ export class HostClient {
       the join the host owns, so the renderer never assembles one (#16). */
   async listFolders(): Promise<FolderListResult> {
     return this.request<FolderListResult>(FOLDER_LIST);
+  }
+
+  /** Allocate a scratch directory for a folderless session (JAB-017). */
+  async scratchWorkspace(): Promise<FolderScratchResult> {
+    return this.request<FolderScratchResult>(FOLDER_SCRATCH);
   }
 
   /** Register a directory. Throws `FOLDER_EXISTS` when this checkout is

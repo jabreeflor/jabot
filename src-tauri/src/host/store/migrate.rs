@@ -24,6 +24,7 @@ const MIGRATIONS: &[(i32, &str)] = &[
     (17, include_str!("migrations/0017_board_cards.sql")),
     (18, include_str!("migrations/0018_notification_reads.sql")),
     (19, include_str!("migrations/0019_bot_pins.sql")),
+    (20, include_str!("migrations/0020_thread_harnesses.sql")),
 ];
 
 /// The schema version a freshly opened store lands on.
@@ -499,5 +500,57 @@ mod tests {
                 .unwrap();
             assert_eq!(left, 0, "upgraded from {from}: cards outlived their thread");
         }
+    }
+
+    /// Upgrading a v19 database to v20 must backfill participating harnesses
+    /// from threads, persisted cross-harness handoffs (both via `from_thread_id`
+    /// and fallback `from_bot_id`), and `session_receipts` (JAB-019).
+    #[test]
+    fn upgrading_from_v19_backfills_cross_harness_handoffs_and_receipts() {
+        let mut conn = install_at(19);
+        conn.execute_batch(
+            "INSERT INTO harnesses (id, label, command, created_at, updated_at)
+                  VALUES ('claude', 'Claude Code', 'claude-agent-acp', 't0', 't0'),
+                         ('codex', 'Codex', 'codex-acp', 't0', 't0'),
+                         ('agy', 'Antigravity CLI', 'agy-acp', 't0', 't0');
+             INSERT INTO bots (id, name, color, harness_id, created_at, updated_at)
+                  VALUES ('chief', 'Chief', '#000', 'claude', 't0', 't0'),
+                         ('code', 'Code', '#111', 'codex', 't0', 't0');
+             INSERT INTO threads (id, bot_id, harness_id, cwd, runtime_json, title,
+                                  created_at, updated_at)
+                  VALUES ('t-chief', 'chief', 'claude', '/tmp/chief', '{}', 'Chief', 't0', 't0'),
+                         ('t-target', 'code', 'codex', '/tmp/repo', '{}', 'Target', 't1', 't1'),
+                         ('t-bot-fallback', 'code', 'codex', '/tmp/repo2', '{}', 'Fallback', 't1', 't1');
+             INSERT INTO handoffs (id, kind, to_thread_id, to_bot_id, from_thread_id, from_bot_id,
+                                   task, dispatched, created_at)
+                  VALUES ('h-1', 'code_session', 't-target', 'code', 't-chief', 'chief',
+                          'ship it', 1, 't2'),
+                         ('h-2', 'handoff', 't-bot-fallback', 'code', NULL, 'chief',
+                          'legacy handoff without source thread', 1, 't2');
+             INSERT INTO session_receipts (thread_id, acp_session_id, harness_id, cwd,
+                                           tools_json, permission_mode, fingerprint,
+                                           created_at, updated_at)
+                  VALUES ('t-target', 'acp-1', 'agy', '/tmp/repo', '[]', 'default', 'fp-1',
+                          't3', 't3');",
+        )
+        .unwrap();
+
+        assert_eq!(migrate(&mut conn).unwrap(), head());
+
+        let target_harnesses =
+            super::super::overlay::list_thread_harnesses(&conn, "t-target", "codex").unwrap();
+        assert_eq!(
+            target_harnesses,
+            vec!["codex".to_string(), "claude".to_string(), "agy".to_string()],
+            "v19 -> v20 migration must preserve primary, handoff source, and receipt harnesses"
+        );
+
+        let fallback_harnesses =
+            super::super::overlay::list_thread_harnesses(&conn, "t-bot-fallback", "codex").unwrap();
+        assert_eq!(
+            fallback_harnesses,
+            vec!["codex".to_string(), "claude".to_string()],
+            "v19 -> v20 migration must fall back to from_bot_id when from_thread_id is NULL"
+        );
     }
 }

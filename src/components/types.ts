@@ -141,7 +141,11 @@ export interface ThreadSummary {
   id: string;
   folderId: string | null;
   botId: string | null;
+  /** All bots associated with this thread (own `botId` + handoffs) (JAB-018). */
+  botIds?: readonly string[];
   harnessId: string;
+  /** All participating harnesses on this thread in first-seen order (JAB-019). */
+  harnesses?: readonly string[];
   title: string;
   state: ThreadState;
   foldPolicy: FoldPolicy;

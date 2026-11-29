@@ -94,7 +94,12 @@ import {
   type ScheduleDraft,
   type Schedules,
 } from "./views/schedules";
-import { allThreads, useFolders, useHostThread } from "./views/folders";
+import {
+  allThreads,
+  threadRowFromState,
+  useFolders,
+  useHostThread,
+} from "./views/folders";
 import { useThreadActions } from "./views/fold";
 import { useInbox, type HostInbox } from "./views/inbox";
 import { useDevices, type Devices } from "./views/devices";
@@ -125,8 +130,10 @@ import {
   nextThreadId,
   noticeThreadId,
   openPrCount,
+  sidebarArchivedThreads,
   sidebarBots,
   sidebarFolders,
+  sidebarUnfolderedThreads,
   type MockState,
 } from "./views/mock-host";
 import "./App.css";
@@ -270,6 +277,8 @@ function AppShell({
   const [replaceError, setReplaceError] = useState<string | null>(null);
   const [menuError, setMenuError] = useState<string | null>(null);
   const [leaving, setLeaving] = useState<readonly string[]>([]);
+  const [lastCreatedThread, setLastCreatedThread] =
+    useState<ThreadSummary | null>(null);
   const [addFolder, setAddFolder] = useState(false);
   const [folderSettings, setFolderSettings] = useState<string | null>(null);
   const [signIn, setSignIn] = useState(false);
@@ -333,6 +342,18 @@ function AppShell({
   // threads inside them are real rows, so the main pane has to be able to find
   // one that the mock reducer has never heard of.
   const folders = registered.folders ?? (fixtures ? sidebarFolders(state) : []);
+  const unfolderedThreads =
+    registered.folders !== null
+      ? registered.unfolderedThreads
+      : fixtures
+        ? sidebarUnfolderedThreads(state)
+        : [];
+  const archivedThreads =
+    registered.folders !== null
+      ? registered.archivedThreads
+      : fixtures
+        ? sidebarArchivedThreads(state)
+        : [];
   // The PR board's rows, and the badge counted off them. `null` is "not asked
   // yet", so before this the badge was always the fixture's count, even with a
   // host answering — the sidebar said "4 open" over a board that said none.
@@ -352,8 +373,18 @@ function AppShell({
       ? null
       : (folders.find((f) => f.id === folderSettings) ?? null);
   const hostThreads = useMemo(
-    () => (registered.folders ? allThreads(registered.folders) : []),
-    [registered.folders],
+    () =>
+      registered.folders
+        ? allThreads(registered.folders, [
+            ...registered.unfolderedThreads,
+            ...registered.archivedThreads,
+          ])
+        : [],
+    [
+      registered.folders,
+      registered.unfolderedThreads,
+      registered.archivedThreads,
+    ],
   );
   // Tailscale peers come and go; ask again on the way into either surface
   // that shows them, rather than polling while neither is on screen.
@@ -391,6 +422,7 @@ function AppShell({
   const {
     fold,
     archive,
+    reopen,
     remove,
     error: foldError,
     clearError: clearFoldError,
@@ -491,12 +523,27 @@ function AppShell({
         dispatch({ type: "foldThread", threadId, policy });
         return;
       }
+      const sinceEpoch = registered.lifecycleEpoch();
       return fold({ threadId, policy }).then((folded) => {
         // The row is out of the sidebar; do not leave the main pane pointed at
         // a thread the user just sent away. A refused fold keeps them there.
         if (!folded) return;
-        registered.dropThread(threadId);
+        // Folding work that has already finished can resurface synchronously,
+        // either returning a non-folded state directly or emitting
+        // `inbox/resurface` before this RPC resolves. Honor newer host state.
+        if (folded.state === "active" || folded.state === "resurfaced") {
+          registered.upsertThread(threadRowFromState(folded));
+          bumpBoardLinks();
+          return;
+        }
+        const dropped = registered.dropThread(threadId, "active", {
+          ifNotSupersededSince: sinceEpoch,
+        });
+        if (dropped && folded.state === "archived") {
+          registered.upsertThread(threadRowFromState(folded));
+        }
         bumpBoardLinks();
+        if (!dropped) return;
         setSelection((current) =>
           current.view === "thread" && current.threadId === threadId
             ? { view: "inbox" }
@@ -522,16 +569,79 @@ function AppShell({
         dispatch({ type: "archiveThread", threadId });
         return;
       }
+      const sinceEpoch = registered.lifecycleEpoch();
       return archive(threadId).then((archived) => {
         if (!archived) return;
-        registered.dropThread(threadId);
+        if (archived.state === "active" || archived.state === "resurfaced") {
+          registered.upsertThread(threadRowFromState(archived));
+          inbox.reload();
+          bumpBoardLinks();
+          return;
+        }
+        const dropped = registered.dropThread(threadId, "active", {
+          ifNotSupersededSince: sinceEpoch,
+        });
+        if (dropped && archived.state === "archived") {
+          registered.upsertThread(threadRowFromState(archived));
+        }
+        inbox.reload();
         bumpBoardLinks();
+        if (!dropped) return;
         setSelection((current) =>
           current.view === "thread" && current.threadId === threadId
             ? { view: "inbox" }
             : current,
         );
       });
+    });
+  }
+
+  /** Restore an archived thread back to active (JAB-018). */
+  function unarchiveThread(threadId: string) {
+    const onHost = client !== null && isHostThread(threadId);
+    setMenu(null);
+    if (!onHost) {
+      const existing = state.threads.find((t) => t.id === threadId);
+      const ids = unreadByThread.get(threadId) ?? [];
+      dispatch({ type: "reopenThread", threadId });
+      if (ids.length > 0) {
+        setPreviewReadIds((prev) => new Set([...prev, ...ids]));
+      }
+      if (existing) {
+        setLastCreatedThread({ ...existing, state: "active" });
+      }
+      setSelection({ view: "thread", threadId });
+      return;
+    }
+    const sinceEpoch = registered.lifecycleEpoch();
+    void reopen(threadId).then((restored) => {
+      if (!restored) return;
+      const summary = threadRowFromState(restored);
+      if (restored.state === "archived") {
+        registered.upsertThread(summary);
+        bumpBoardLinks();
+        return;
+      }
+      const dropped = registered.dropThread(threadId, "archived", {
+        ifNotSupersededSince: sinceEpoch,
+      });
+      if (!dropped) {
+        bumpBoardLinks();
+        return;
+      }
+      registered.upsertThread(summary);
+      // Reconcile the notification snapshot before evaluating conflicting
+      // filters so an unarchived thread whose host inbox cards were cleared
+      // never retains a stale unread dot or gets hidden by an active Unread
+      // filter (JAB-018).
+      if (restored.unread === 0) {
+        inbox.noteThreadRead(threadId);
+      } else {
+        inbox.reload();
+      }
+      setLastCreatedThread(summary);
+      bumpBoardLinks();
+      setSelection({ view: "thread", threadId });
     });
   }
 
@@ -543,12 +653,16 @@ function AppShell({
         dispatch({ type: "deleteThread", threadId });
         return;
       }
+      const sinceEpoch = registered.lifecycleEpoch();
       return remove(threadId).then((deleted) => {
         if (!deleted) return;
         // Only this row goes; its siblings are not re-read into a flicker.
-        registered.dropThread(threadId);
+        const dropped = registered.dropThread(threadId, "all", {
+          ifNotSupersededSince: sinceEpoch,
+        });
         inbox.reload();
         bumpBoardLinks();
+        if (!dropped) return;
         setSelection((current) =>
           current.view === "thread" && current.threadId === threadId
             ? { view: "inbox" }
@@ -758,12 +872,19 @@ function AppShell({
     // `thread/open` is what stamps the row with its cwd and its repo (#16).
     if (client) {
       setNewChatError(null);
+      let scratchCwd: string | undefined;
+      if (!folder) {
+        try {
+          scratchCwd = await resolveScratchCwd(client);
+        } catch (err) {
+          setNewChatError(formatError(err));
+          return;
+        }
+      }
       await client
         .openThread({
           title: draft.task,
-          cwd: folder
-            ? (folder.cwd ?? folder.path)
-            : await invoke<string>("scratch_workspace"),
+          cwd: folder ? (folder.cwd ?? folder.path) : (scratchCwd ?? ""),
           harnessId: draft.harnessId,
           folderId: folder?.id,
           model: draft.model ?? undefined,
@@ -776,6 +897,9 @@ function AppShell({
           // as WORKTREE_FAILED, which the catch below puts on the window.
         })
         .then(async (thread) => {
+          const summary = threadRowFromState(thread);
+          registered.upsertThread(summary);
+          setLastCreatedThread(summary);
           registered.reload();
           setSelection({ view: "thread", threadId: thread.threadId });
           // The composer *is* the first message. An empty send still opens a
@@ -799,6 +923,18 @@ function AppShell({
     }
     const threadId = nextThreadId(state);
     dispatch({ type: "startThread", draft });
+    setLastCreatedThread({
+      id: threadId,
+      folderId: draft.folderId,
+      botId: "code",
+      botIds: ["code"],
+      harnessId: draft.harnessId,
+      harnesses: [draft.harnessId],
+      title: draft.task,
+      state: "active",
+      foldPolicy: "default",
+      runState: "queued",
+    });
     setSelection({ view: "thread", threadId });
   }
 
@@ -1223,7 +1359,14 @@ function AppShell({
       <Sidebar
         bots={bots}
         folders={folders}
-        foldersEmpty={registered.folders?.length === 0}
+        unfolderedThreads={unfolderedThreads}
+        archivedThreads={archivedThreads}
+        harnesses={harnesses}
+        lastCreatedThread={lastCreatedThread}
+        foldersEmpty={
+          registered.folders?.length === 0 &&
+          registered.unfolderedThreads.length === 0
+        }
         // Only for folders the host actually has. A fixture folder has nothing
         // `folder/update` could be pointed at.
         onFolderSettings={
@@ -1386,9 +1529,22 @@ function AppShell({
             host={host}
             onSelect={setSelection}
             onFoldThread={foldThread}
+            onUnarchiveThread={unarchiveThread}
             onOpenHostThread={(threadId) => {
               registered.reload();
               setSelection({ view: "thread", threadId });
+              if (client && typeof client.threadState === "function") {
+                void client
+                  .threadState({ threadId })
+                  .then((threadState) => {
+                    const summary = threadRowFromState(threadState);
+                    registered.upsertThread(summary);
+                    setLastCreatedThread(summary);
+                  })
+                  .catch(() => {
+                    // Best-effort optimistic insert; reload() above syncs.
+                  });
+              }
             }}
             onSend={(conversationId, text) =>
               dispatch({ type: "sendMessage", conversationId, text })
@@ -1515,6 +1671,7 @@ function AppShell({
           onRename={() => openRename(menu.thread, menu.opener)}
           onFold={(policy) => foldThread(menu.thread.id, policy)}
           onArchive={() => archiveThread(menu.thread.id)}
+          onUnarchive={() => unarchiveThread(menu.thread.id)}
           onDelete={() => askDelete(menu.thread, menu.opener)}
         />
       )}
@@ -1621,6 +1778,7 @@ function MainView({
   host,
   onSelect,
   onFoldThread,
+  onUnarchiveThread,
   onOpenHostThread,
   onSend,
   onNotice,
@@ -1693,6 +1851,8 @@ function MainView({
   onSelect: (selection: Selection) => void;
   /** Fold from the chat you are reading, not only from the sidebar row (#26). */
   onFoldThread: (threadId: string, policy?: FoldPolicy) => void;
+  /** Restore an archived thread back to active (JAB-018). */
+  onUnarchiveThread: (threadId: string) => void;
   /** Open a host-owned Code thread after a branch, and refresh the sidebar. */
   onOpenHostThread: (threadId: string) => void;
   onSend: (conversationId: string, text: string) => void;
@@ -1845,6 +2005,7 @@ function MainView({
             harnesses={harnesses}
             host={host}
             onFold={(policy) => onFoldThread(hostThread.id, policy)}
+            onUnarchive={() => onUnarchiveThread(hostThread.id)}
             onOpenPullRequest={() => onSelect({ view: "prs" })}
             onOpenThread={onOpenHostThread}
           />
@@ -1877,6 +2038,7 @@ function MainView({
           onSend={(text) => onSend(thread.id, text)}
           onAction={(itemId, actionId) => onNotice(thread.id, itemId, actionId)}
           onFold={(policy) => onFoldThread(thread.id, policy)}
+          onUnarchive={() => onUnarchiveThread(thread.id)}
         />
       );
     }
@@ -1891,6 +2053,7 @@ function MainView({
         ) ?? null;
       const chatExtras = {
         bots,
+        harnesses,
         templates,
         pendingDraft,
         onShape: (draft: BotDraft) => onShapeBot(bot.id, draft),
@@ -2043,6 +2206,22 @@ function formatError(err: unknown): string {
     return `${hostErrorText(err)} (${err.code})`;
   }
   return String(err);
+}
+
+/**
+ * Allocate a fresh scratch workspace directory for a folderless thread
+ * (JAB-017). Prefers the Tauri desktop command and falls back to the host RPC
+ * (`folder/scratch`) when running in browser / live-host mode without Tauri.
+ */
+async function resolveScratchCwd(client: HostClient): Promise<string> {
+  try {
+    return await invoke<string>("scratch_workspace");
+  } catch (err) {
+    if (typeof client.scratchWorkspace === "function") {
+      return (await client.scratchWorkspace()).path;
+    }
+    throw err;
+  }
 }
 
 export default App;

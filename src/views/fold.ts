@@ -49,6 +49,8 @@ export interface ThreadActions {
   /** Close the thread out: the overlay keeps the transcript, the process and
       the worktree go. `null` when the host refused it. */
   archive: (threadId: string) => Promise<ThreadStateResult | null>;
+  /** Restore an archived or folded thread back to active (JAB-018). */
+  reopen: (threadId: string) => Promise<ThreadStateResult | null>;
   /** Tombstone the thread. `null` when the host refused it. */
   remove: (threadId: string) => Promise<ThreadStateResult | null>;
   /** The last refusal, in the user's words rather than the wire's. */
@@ -104,6 +106,23 @@ export function useThreadActions(
     [client, onSettled],
   );
 
+  const reopen = useCallback(
+    async (threadId: string) => {
+      if (!client) return null;
+      try {
+        const result = await client.reopenThread({ threadId });
+        setError(null);
+        return result;
+      } catch (err: unknown) {
+        setError(actionMessage(err, "already active"));
+        return null;
+      } finally {
+        onSettled?.();
+      }
+    },
+    [client, onSettled],
+  );
+
   const remove = useCallback(
     async (threadId: string) => {
       if (!client) return null;
@@ -123,7 +142,7 @@ export function useThreadActions(
 
   const clearError = useCallback(() => setError(null), []);
 
-  return { fold, archive, remove, error, clearError };
+  return { fold, archive, reopen, remove, error, clearError };
 }
 
 /**

@@ -35,11 +35,11 @@ use std::path::{Path, PathBuf};
 use super::protocol::error::RpcError;
 use super::protocol::methods::{
     FoldPolicy, FolderForgetResult, FolderListResult, FolderOriginView, FolderRefParams,
-    FolderRegisterParams, FolderThreadView, FolderUpdateParams, FolderView, GithubLoginParams,
-    GithubStatusParams, GithubStatusResult,
+    FolderRegisterParams, FolderScratchResult, FolderThreadView, FolderUpdateParams, FolderView,
+    GithubLoginParams, GithubStatusParams, GithubStatusResult,
 };
 use super::store::{
-    FolderPatch, FolderRepoPatch, FolderRow, NewFolder, Store, StoreError, ThreadRepo,
+    FolderPatch, FolderRepoPatch, FolderRow, NewFolder, Store, StoreError, ThreadRepo, ThreadRow,
 };
 use super::HostSession;
 use git::RepoProbe;
@@ -58,7 +58,38 @@ impl HostSession {
             let threads = self.folder_threads(&row.id)?;
             folders.push(folder_view(row, threads));
         }
-        Ok(FolderListResult { folders })
+        let unfoldered_rows = store.list_unfoldered_threads().map_err(internal)?;
+        let mut unfoldered_threads = Vec::with_capacity(unfoldered_rows.len());
+        for thread in unfoldered_rows {
+            unfoldered_threads.push(self.folder_thread_view(thread)?);
+        }
+        let archived_rows = store.list_archived_threads().map_err(internal)?;
+        let mut archived_threads = Vec::with_capacity(archived_rows.len());
+        for thread in archived_rows {
+            archived_threads.push(self.folder_thread_view(thread)?);
+        }
+        Ok(FolderListResult {
+            folders,
+            unfoldered_threads,
+            archived_threads,
+        })
+    }
+
+    /// Allocate a fresh scratch directory for a folderless code session (JAB-017).
+    /// Mirrors the Tauri `scratch_workspace` command so non-Tauri transports
+    /// (browser dev/live host) can start "No folder" threads identically.
+    pub fn folder_scratch(&self) -> Result<FolderScratchResult, RpcError> {
+        let base = self
+            .data_dir
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join("jabot-scratch"));
+        let path = base.join("sessions").join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&path).map_err(|err| {
+            RpcError::Internal(format!("could not create scratch workspace: {err}"))
+        })?;
+        Ok(FolderScratchResult {
+            path: path.to_string_lossy().into_owned(),
+        })
     }
 
     /// Register a directory the user picked.
@@ -275,23 +306,36 @@ impl HostSession {
         let rows = store.list_folder_threads(folder_id).map_err(internal)?;
         let mut views = Vec::with_capacity(rows.len());
         for thread in rows {
-            let run_state = store
-                .latest_run(&thread.id)
-                .map_err(internal)?
-                .map(|run| run.state);
-            views.push(FolderThreadView {
-                thread_id: thread.id,
-                folder_id: thread.folder_id,
-                bot_id: thread.bot_id,
-                harness_id: thread.harness_id,
-                title: thread.title,
-                state: thread.state,
-                fold_policy: FoldPolicy::parse(&thread.fold_policy),
-                run_state,
-                preview: thread.preview,
-            });
+            views.push(self.folder_thread_view(thread)?);
         }
         Ok(views)
+    }
+
+    fn folder_thread_view(&self, thread: ThreadRow) -> Result<FolderThreadView, RpcError> {
+        let store = self.repo_store()?;
+        let run_state = store
+            .latest_run(&thread.id)
+            .map_err(internal)?
+            .map(|run| run.state);
+        let harnesses = store
+            .list_thread_harnesses(&thread.id, &thread.harness_id)
+            .map_err(internal)?;
+        let bot_ids = store
+            .list_thread_bot_ids(&thread.id, thread.bot_id.as_deref())
+            .map_err(internal)?;
+        Ok(FolderThreadView {
+            thread_id: thread.id,
+            folder_id: thread.folder_id,
+            bot_id: thread.bot_id,
+            bot_ids,
+            harness_id: thread.harness_id,
+            harnesses,
+            title: thread.title,
+            state: thread.state,
+            fold_policy: FoldPolicy::parse(&thread.fold_policy),
+            run_state,
+            preview: thread.preview,
+        })
     }
 
     fn repo_store(&self) -> Result<&Store, RpcError> {
@@ -700,5 +744,86 @@ mod tests {
         let encoded = status.to_string();
         assert!(!encoded.contains("gho_"), "{encoded}");
         assert!(!encoded.contains("token"), "{encoded}");
+    }
+
+    #[test]
+    fn folder_list_returns_unfoldered_and_archived_threads_with_harnesses_and_bots() {
+        let (mut session, _dir) = host();
+        let scratch = ok(
+            &mut session,
+            crate::host::protocol::FOLDER_SCRATCH,
+            json!({}),
+        );
+        let scratch_path = scratch["path"].as_str().unwrap().to_string();
+        assert!(Path::new(&scratch_path).is_dir());
+
+        // Folderless active thread with two participating harnesses
+        let quick = ok(
+            &mut session,
+            THREAD_OPEN,
+            json!({
+                "threadId": "t-quick",
+                "title": "heyyy",
+                "cwd": scratch_path,
+                "harnessId": "claude",
+                "harnesses": ["claude", "agy"],
+                "botId": "chief",
+            }),
+        );
+        assert_eq!(quick["harnesses"], json!(["claude", "agy"]));
+
+        // Standing bot thread must NOT show up in unfoldered code threads
+        let standing = ok(
+            &mut session,
+            crate::host::protocol::CREW_THREAD,
+            json!({ "botId": "chief" }),
+        );
+        assert!(standing["threadId"].as_str().unwrap().starts_with("bot-"));
+
+        // Archived folderless thread should appear in archivedThreads, not unfolderedThreads
+        let _to_archive = ok(
+            &mut session,
+            THREAD_OPEN,
+            json!({
+                "threadId": "t-arch",
+                "title": "Old spike",
+                "cwd": scratch_path,
+                "harnessId": "codex",
+            }),
+        );
+        let _ = ok(
+            &mut session,
+            crate::host::protocol::THREAD_ARCHIVE,
+            json!({ "threadId": "t-arch" }),
+        );
+
+        let listed = ok(&mut session, FOLDER_LIST, json!({}));
+        assert_eq!(listed["folders"].as_array().unwrap().len(), 0);
+
+        let unfoldered = listed["unfolderedThreads"].as_array().unwrap();
+        assert_eq!(unfoldered.len(), 1);
+        assert_eq!(unfoldered[0]["threadId"], "t-quick");
+        assert_eq!(unfoldered[0]["title"], "heyyy");
+        assert_eq!(unfoldered[0]["harnesses"], json!(["claude", "agy"]));
+        assert_eq!(unfoldered[0]["botIds"], json!(["chief"]));
+
+        let archived = listed["archivedThreads"].as_array().unwrap();
+        assert_eq!(archived.len(), 1);
+        assert_eq!(archived[0]["threadId"], "t-arch");
+        assert_eq!(archived[0]["state"], "archived");
+        assert_eq!(archived[0]["harnesses"], json!(["codex"]));
+
+        // Reopening the archived thread moves it back into unfolderedThreads
+        let _ = ok(
+            &mut session,
+            crate::host::protocol::THREAD_REOPEN,
+            json!({ "threadId": "t-arch" }),
+        );
+        let after_reopen = ok(&mut session, FOLDER_LIST, json!({}));
+        assert_eq!(
+            after_reopen["unfolderedThreads"].as_array().unwrap().len(),
+            2
+        );
+        assert!(after_reopen.get("archivedThreads").is_none());
     }
 }

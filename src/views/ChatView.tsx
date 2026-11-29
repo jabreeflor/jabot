@@ -13,7 +13,7 @@
 //! welcome and starter pills. The first send shapes the persona. The editor
 //! stays behind the header gear as advanced settings.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { AgentPill } from "../components/AgentPill";
 import { avatarStateFor } from "../components/avatar";
@@ -21,14 +21,24 @@ import { Conversation } from "../components/Conversation";
 import { GearIcon } from "../components/Icon";
 import { HostPicker } from "../components/HostPicker";
 import type { OnInteract } from "../components/InteractionCards";
+import {
+  HarnessChipGroup,
+  threadHarnesses,
+} from "../components/ThreadHarnesses";
 import type {
   Bot,
   BotDraft,
   BotTemplate,
+  HarnessCard,
   HostTarget,
   TranscriptItem,
 } from "../components/types";
-import type { BotDraftView, HostClient } from "../host";
+import {
+  THREAD_CHANGED,
+  type BotDraftView,
+  type HostClient,
+  type ThreadChangedParams,
+} from "../host";
 import { hostErrorText } from "./errors";
 import {
   SHAPING_WELCOME,
@@ -42,6 +52,9 @@ import { useThreadTranscript } from "./transcript";
 export function ChatView({
   bot,
   bots = [],
+  harnesses,
+  threadHarnessId,
+  participatingHarnesses,
   templates = [],
   pendingDraft = null,
   host,
@@ -65,6 +78,14 @@ export function ChatView({
   bot: Bot;
   /** The crew, for presence pills and @mentions. */
   bots?: readonly Bot[];
+  /** Harness catalog for participating-harness header pills (JAB-019). */
+  harnesses?: readonly HarnessCard[];
+  /** Standing thread's persisted primary harness once resolved from the host
+      (JAB-019). Takes precedence over `bot.harnessId` so editing a bot's
+      default never fabricates participation on an existing standing session. */
+  threadHarnessId?: string;
+  /** Participating harnesses reported by the bot's standing thread (JAB-019). */
+  participatingHarnesses?: readonly string[];
   templates?: readonly BotTemplate[];
   pendingDraft?: BotDraftView | null;
   host: HostTarget;
@@ -193,11 +214,33 @@ export function ChatView({
       </div>
     ) : null;
 
+  const headerHarnesses = useMemo(() => {
+    if (threadHarnessId !== undefined) {
+      return threadHarnesses({
+        harnessId: threadHarnessId,
+        harnesses: participatingHarnesses,
+      });
+    }
+    if (participatingHarnesses && participatingHarnesses.length > 0) {
+      return threadHarnesses({
+        harnessId: participatingHarnesses[0],
+        harnesses: participatingHarnesses,
+      });
+    }
+    return threadHarnesses({ harnessId: bot.harnessId });
+  }, [bot.harnessId, participatingHarnesses, threadHarnessId]);
+
   return (
     <Conversation
       header={
         <div className="chat-head">
           <AgentPill bot={bot} variant="title" state={runState} />
+          {harnesses && harnesses.length > 0 && (
+            <HarnessChipGroup
+              harnessIds={headerHarnesses}
+              harnesses={harnesses}
+            />
+          )}
           {others.length > 0 && onSelectBot && (
             <div
               className="agent-presence"
@@ -274,6 +317,7 @@ export function LiveChatView({
   client,
   bot,
   bots,
+  harnesses,
   templates,
   pendingDraft,
   host,
@@ -287,6 +331,7 @@ export function LiveChatView({
   client: HostClient;
   bot: Bot;
   bots?: readonly Bot[];
+  harnesses?: readonly HarnessCard[];
   templates?: readonly BotTemplate[];
   pendingDraft?: BotDraftView | null;
   host: HostTarget;
@@ -297,16 +342,32 @@ export function LiveChatView({
   onAcceptDraft?: (draftId: string) => void;
   onReviewDraft?: (draftId: string) => void;
 }) {
-  const [threadId, setThreadId] = useState<string | null>(null);
+  const [standingThread, setStandingThread] = useState<{
+    threadId: string;
+    harnessId: string;
+    harnesses?: readonly string[];
+  } | null>(null);
+  const standingThreadIdRef = useRef<string | null>(null);
+  const [refreshEpoch, setRefreshEpoch] = useState(0);
   const [openError, setOpenError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    setThreadId(null);
+    standingThreadIdRef.current = null;
+    setStandingThread(null);
+    setRefreshEpoch(0);
     setOpenError(null);
     (async () => client.botThread({ botId: bot.id }))()
       .then((thread) => {
-        if (!cancelled) setThreadId(thread.threadId);
+        if (!cancelled) {
+          standingThreadIdRef.current = thread.threadId;
+          setStandingThread({
+            threadId: thread.threadId,
+            harnessId: thread.harnessId,
+            harnesses: thread.harnesses,
+          });
+          setOpenError(null);
+        }
       })
       .catch((err: unknown) => {
         // Said rather than swallowed: without a thread there is no
@@ -321,6 +382,57 @@ export function LiveChatView({
     };
   }, [client, bot.id]);
 
+  // Refresh the standing thread header live via read-only `thread/state` if a
+  // host-side handoff or receipt changes its participating harnesses while this
+  // chat is open (JAB-019). Never re-call `crew/thread` here: on the host,
+  // `crew/thread` reopens an archived standing thread back to `active`.
+  useEffect(() => {
+    if (typeof client.onNotification !== "function") return;
+    try {
+      return client.onNotification((notification) => {
+        if (notification.method !== THREAD_CHANGED) return;
+        const params = notification.params as ThreadChangedParams | undefined;
+        if (
+          standingThreadIdRef.current !== null &&
+          params?.threadId === standingThreadIdRef.current
+        ) {
+          setRefreshEpoch((n) => n + 1);
+        }
+      });
+    } catch {
+      return;
+    }
+  }, [client, bot.id]);
+
+  useEffect(() => {
+    if (refreshEpoch === 0) return;
+    const activeThreadId = standingThreadIdRef.current;
+    if (!activeThreadId || typeof client.threadState !== "function") return;
+    let cancelled = false;
+    (async () => client.threadState({ threadId: activeThreadId }))()
+      .then((thread) => {
+        if (!cancelled) {
+          setStandingThread((prev) =>
+            prev && prev.threadId === thread.threadId
+              ? {
+                  threadId: thread.threadId,
+                  harnessId: thread.harnessId,
+                  harnesses: thread.harnesses,
+                }
+              : prev,
+          );
+        }
+      })
+      .catch(() => {
+        // Deliberately silent on background metadata refresh: keep the last
+        // known standing thread rather than interrupting the open chat.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, bot.id, refreshEpoch]);
+
+  const threadId = standingThread?.threadId ?? null;
   const { stream, error, send, cancel, answer, answerInteraction, react } =
     useThreadTranscript(client, threadId);
 
@@ -328,6 +440,9 @@ export function LiveChatView({
     <ChatView
       bot={bot}
       bots={bots}
+      harnesses={harnesses}
+      threadHarnessId={standingThread?.harnessId}
+      participatingHarnesses={standingThread?.harnesses}
       templates={templates}
       pendingDraft={pendingDraft}
       host={host}

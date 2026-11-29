@@ -33,11 +33,13 @@ import {
   INTERACTION_RESOLVED,
   PERMISSION_ASK,
   PERMISSION_RESOLVED,
+  THREAD_CHANGED,
   type HostClient,
   type InboxEventView,
   type InteractionPendingResult,
   type NotifyStatusResult,
   type PermissionPendingResult,
+  type ThreadChangedParams,
   type ThreadOverlayState,
 } from "../host";
 import type {
@@ -108,6 +110,10 @@ export interface HostInbox {
   /** Draw these cards and notification ids as read now, then re-list — for a
       read another hook persisted, like a bot's sweep (JAB-007). */
   noteRead: (ids: readonly string[]) => void;
+  /** Reconcile a thread whose host-side reopen already cleared its inbox
+      events (JAB-018): mark its non-sleeping cards read locally now, then
+      reload the authoritative snapshot from the host. */
+  noteThreadRead: (threadId: string) => void;
   /** What the OS says about banners (#27). `null` until asked, and on any host
       that will not answer — the Inbox is complete without it. */
   notify: NotifyStatusResult | null;
@@ -187,7 +193,21 @@ export function useInbox(
     if (!client) return;
     try {
       return client.onNotification((notification) => {
-        if (LIVE.includes(notification.method)) reload();
+        if (LIVE.includes(notification.method)) {
+          reload();
+          return;
+        }
+        if (notification.method === THREAD_CHANGED) {
+          const params = notification.params as ThreadChangedParams | undefined;
+          if (
+            params?.kind === "archived" ||
+            params?.kind === "reopened" ||
+            params?.kind === "folded" ||
+            params?.kind === "deleted"
+          ) {
+            reload();
+          }
+        }
       });
     } catch {
       // A transport with no notification channel — an older host, a test's
@@ -371,6 +391,32 @@ export function useInbox(
     [reload],
   );
 
+  const noteThreadRead = useCallback(
+    (threadId: string) => {
+      const now = new Date().toISOString();
+      setSnapshot((prev) => {
+        if (!prev) return prev;
+        let cleared = 0;
+        const cards = prev.cards.map((card) => {
+          if (
+            card.threadId === threadId &&
+            !card.readAt &&
+            card.section !== "sleeping"
+          ) {
+            cleared += 1;
+            return { ...card, readAt: now };
+          }
+          return card;
+        });
+        return cleared > 0
+          ? { ...prev, cards, unread: Math.max(0, prev.unread - cleared) }
+          : prev;
+      });
+      reload();
+    },
+    [reload],
+  );
+
   const markThreadRead = useCallback(
     async (
       threadId: string,
@@ -453,6 +499,7 @@ export function useInbox(
     markAllRead,
     markThreadRead,
     noteRead,
+    noteThreadRead,
     notify,
   };
 }

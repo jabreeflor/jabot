@@ -212,6 +212,14 @@ impl HostSession {
                 }
                 return Err(store_error(err));
             }
+            if let Some(extra_harnesses) = params.harnesses.as_ref() {
+                let store = self.store_or_err()?;
+                for harness in extra_harnesses {
+                    store
+                        .record_thread_harness(&thread_id, harness)
+                        .map_err(store_error)?;
+                }
+            }
             self.persist_last_model(
                 &params.harness_id,
                 params
@@ -219,6 +227,12 @@ impl HostSession {
                     .as_deref()
                     .map(str::trim)
                     .filter(|model| !model.is_empty()),
+            );
+            self.notify_thread_changed(
+                &thread_id,
+                "opened",
+                params.folder_id.as_deref(),
+                params.bot_id.as_deref(),
             );
         }
         self.thread_state(ThreadRefParams {
@@ -251,7 +265,14 @@ impl HostSession {
         // Sleeping waiting for an event that will never come; it resurfaces
         // immediately with whatever the last run said (state-machine.md).
         self.settle_after_fold(&thread_id);
-        self.thread_state(ThreadRefParams { thread_id })
+        let state = self.thread_state(ThreadRefParams { thread_id })?;
+        self.notify_thread_changed(
+            &state.thread_id,
+            "folded",
+            state.folder_id.as_deref(),
+            state.bot_id.as_deref(),
+        );
+        Ok(state)
     }
 
     /// Open a sleeping or resurfaced row. Clears the thread's Inbox badge.
@@ -267,7 +288,14 @@ impl HostSession {
         self.store_or_err()?
             .mark_inbox_read(&params.thread_id)
             .map_err(store_error)?;
-        self.thread_state(params)
+        let state = self.thread_state(params)?;
+        self.notify_thread_changed(
+            &state.thread_id,
+            "reopened",
+            state.folder_id.as_deref(),
+            state.bot_id.as_deref(),
+        );
+        Ok(state)
     }
 
     /// Closed on purpose. The transcript overlay stays; the process does not.
@@ -282,7 +310,14 @@ impl HostSession {
         // agent's last act. Uncommitted work is committed to the thread's own
         // branch first, and a tree whose work cannot be saved is kept (#23).
         self.release_worktree(&params.thread_id, git::Release::Archived);
-        self.thread_state(params)
+        let state = self.thread_state(params)?;
+        self.notify_thread_changed(
+            &state.thread_id,
+            "archived",
+            state.folder_id.as_deref(),
+            state.bot_id.as_deref(),
+        );
+        Ok(state)
     }
 
     /// Tombstone. The row survives so a late adapter event has something to
@@ -298,7 +333,14 @@ impl HostSession {
         // survives a deleted thread on purpose: a branch costs nothing and is
         // the only copy of anything that was never pushed.
         self.release_worktree(&params.thread_id, git::Release::Deleted);
-        self.thread_state(params)
+        let state = self.thread_state(params)?;
+        self.notify_thread_changed(
+            &state.thread_id,
+            "deleted",
+            state.folder_id.as_deref(),
+            state.bot_id.as_deref(),
+        );
+        Ok(state)
     }
 
     /// Give a thread a new title (JAB-003). Visibility, process and worktree
@@ -314,9 +356,16 @@ impl HostSession {
                 store::StoreError::Invalid(detail) => RpcError::InvalidParams(detail),
                 other => store_error(other),
             })?;
-        self.thread_state(ThreadRefParams {
+        let state = self.thread_state(ThreadRefParams {
             thread_id: params.thread_id,
-        })
+        })?;
+        self.notify_thread_changed(
+            &state.thread_id,
+            "renamed",
+            state.folder_id.as_deref(),
+            state.bot_id.as_deref(),
+        );
+        Ok(state)
     }
 
     /// Mark one thread read without opening it (JAB-002): its unread
@@ -375,6 +424,9 @@ impl HostSession {
         let unread = store
             .count_unread_inbox(Some(&row.id))
             .map_err(store_error)?;
+        let harnesses = store
+            .list_thread_harnesses(&row.id, &row.harness_id)
+            .map_err(store_error)?;
         let process = self.process_view(&row);
         // Where this work came from, when a bot sent it rather than the human
         // (#24). One indexed lookup, and it is the only place a reader of a
@@ -400,6 +452,7 @@ impl HostSession {
             branch: row.branch.clone(),
             host_id: row.host_id.clone(),
             harness_id: row.harness_id.clone(),
+            harnesses,
             model: serde_json::from_str::<Value>(&row.runtime_json)
                 .ok()
                 .and_then(|runtime| {
@@ -755,6 +808,15 @@ impl HostSession {
         // `session_prompt`'s own pump (#25).
         self.note_scheduled_run(run_kind, &run.id);
         let fingerprint = self.fingerprint_for(&thread);
+        let prior_harnesses = self
+            .store_or_err()
+            .ok()
+            .and_then(|store| {
+                store
+                    .list_thread_harnesses(thread_id, &thread.harness_id)
+                    .ok()
+            })
+            .unwrap_or_default();
         if let Err(err) = self.store_or_err().and_then(|store| {
             store
                 .upsert_session_receipt(
@@ -771,6 +833,16 @@ impl HostSession {
                 .map_err(store_error)
         }) {
             eprintln!("failed to write a session receipt for {thread_id}: {err}");
+        } else if !prior_harnesses
+            .iter()
+            .any(|id| id == &fingerprint.harness_id)
+        {
+            self.notify_thread_changed(
+                thread_id,
+                "harnesses",
+                thread.folder_id.as_deref(),
+                thread.bot_id.as_deref(),
+            );
         }
         self.lifecycle.entry(thread_id).run_id = Some(run.id);
     }

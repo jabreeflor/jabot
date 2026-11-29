@@ -41,6 +41,7 @@ export function ThreadContextMenu({
   onRename,
   onFold,
   onArchive,
+  onUnarchive,
   onDelete,
   onClose,
 }: {
@@ -57,6 +58,8 @@ export function ThreadContextMenu({
   /** `undefined` policy is "Disappear until done" — keep the current one. */
   onFold: (policy?: FoldPolicy) => void;
   onArchive: () => void;
+  /** Restore an archived thread back to active (JAB-018). */
+  onUnarchive?: () => void;
   /** Asks for confirmation; never deletes on its own. */
   onDelete: () => void;
   onClose: () => void;
@@ -84,13 +87,23 @@ export function ThreadContextMenu({
       onSelect: onRename,
     });
   }
-  entries.push({
-    id: "archive",
-    label: "Archive",
-    icon: <ArchiveIcon />,
-    shortcut: "a",
-    onSelect: onArchive,
-  });
+  if (threadState === "archived" && onUnarchive) {
+    entries.push({
+      id: "unarchive",
+      label: "Unarchive",
+      icon: <ArchiveIcon />,
+      shortcut: "a",
+      onSelect: onUnarchive,
+    });
+  } else {
+    entries.push({
+      id: "archive",
+      label: "Archive",
+      icon: <ArchiveIcon />,
+      shortcut: "a",
+      onSelect: onArchive,
+    });
+  }
   if (canFold(threadState)) {
     entries.push(
       { kind: "separator", id: "sep-fold" },

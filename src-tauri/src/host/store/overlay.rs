@@ -67,6 +67,11 @@ pub fn insert_thread(conn: &Connection, new: &NewThread) -> Result<ThreadRow, St
             new.worktree_path,
         ],
     )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO thread_harnesses (thread_id, harness_id, first_seen_at)
+         VALUES (?1, ?2, ?3)",
+        params![new.id, new.harness_id, now],
+    )?;
     get_thread(conn, &new.id)?.ok_or_else(|| StoreError::NotFound(new.id.clone()))
 }
 
@@ -111,6 +116,123 @@ pub fn list_folder_threads(
         .query_map([folder_id], map_thread)?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
+}
+
+/// Active and resurfaced non-standing threads that do not belong to any
+/// registered folder (JAB-017): scratch "No folder" sessions, branches of
+/// folderless threads, and threads whose folder was later forgotten.
+pub fn list_unfoldered_threads(conn: &Connection) -> Result<Vec<ThreadRow>, StoreError> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {THREAD_COLUMNS} FROM threads
+         WHERE folder_id IS NULL AND deleted_at IS NULL
+           AND state IN ('active', 'resurfaced')
+           AND id NOT LIKE 'bot-%'
+         ORDER BY updated_at DESC"
+    ))?;
+    let rows = stmt
+        .query_map([], map_thread)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Archived non-standing threads (JAB-018), whether foldered or unfoldered, so
+/// the Archived filter can surface and restore them.
+pub fn list_archived_threads(conn: &Connection) -> Result<Vec<ThreadRow>, StoreError> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {THREAD_COLUMNS} FROM threads
+         WHERE deleted_at IS NULL
+           AND state = 'archived'
+           AND id NOT LIKE 'bot-%'
+         ORDER BY COALESCE(archived_at, updated_at) DESC, updated_at DESC"
+    ))?;
+    let rows = stmt
+        .query_map([], map_thread)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Record that a harness participated in a thread (JAB-019). Idempotent:
+/// repeating the same harness keeps its original `first_seen_at`. Returns
+/// `true` when a newly participating harness was added.
+pub fn record_thread_harness(
+    conn: &Connection,
+    thread_id: &str,
+    harness_id: &str,
+) -> Result<bool, StoreError> {
+    let trimmed = harness_id.trim();
+    if trimmed.is_empty() {
+        return Ok(false);
+    }
+    let changed = conn.execute(
+        "INSERT OR IGNORE INTO thread_harnesses (thread_id, harness_id, first_seen_at)
+         VALUES (?1, ?2, ?3)",
+        params![thread_id, trimmed, now_utc()],
+    )?;
+    Ok(changed > 0)
+}
+
+/// Participating harnesses for a thread, in deterministic first-seen order
+/// (JAB-019). Always includes `primary_harness_id` even if a legacy test wrote
+/// a thread row outside `insert_thread`.
+pub fn list_thread_harnesses(
+    conn: &Connection,
+    thread_id: &str,
+    primary_harness_id: &str,
+) -> Result<Vec<String>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT harness_id FROM thread_harnesses
+         WHERE thread_id = ?1
+         ORDER BY first_seen_at ASC, rowid ASC",
+    )?;
+    let mut harnesses = stmt
+        .query_map([thread_id], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if !primary_harness_id.trim().is_empty() && !harnesses.iter().any(|id| id == primary_harness_id)
+    {
+        harnesses.insert(0, primary_harness_id.to_string());
+    }
+    Ok(harnesses)
+}
+
+/// Distinct bots associated with a thread: its own `bot_id` plus any bot that
+/// handed work onto or received work on this thread (JAB-018).
+pub fn list_thread_bot_ids(
+    conn: &Connection,
+    thread_id: &str,
+    own_bot_id: Option<&str>,
+) -> Result<Vec<String>, StoreError> {
+    let mut bots: Vec<String> = Vec::new();
+    let mut push = |id: &str| {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() && !bots.iter().any(|existing| existing == trimmed) {
+            bots.push(trimmed.to_string());
+        }
+    };
+    if let Some(id) = own_bot_id {
+        push(id);
+    }
+    let mut stmt = conn.prepare(
+        "SELECT from_bot_id, to_bot_id FROM handoffs
+         WHERE to_thread_id = ?1 OR from_thread_id = ?1
+         ORDER BY created_at ASC, rowid ASC",
+    )?;
+    let pairs = stmt
+        .query_map([thread_id], |row| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, Option<String>>(1)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (from_bot, to_bot) in pairs {
+        if let Some(id) = from_bot.as_deref() {
+            push(id);
+        }
+        if let Some(id) = to_bot.as_deref() {
+            push(id);
+        }
+    }
+    Ok(bots)
 }
 
 /// Every live thread one bot is working on (#24's `list_crew_status`).
@@ -1360,6 +1482,7 @@ pub fn upsert_session_receipt(
             now
         ],
     )?;
+    record_thread_harness(conn, thread_id, harness_id)?;
     get_session_receipt(conn, thread_id)?.ok_or_else(|| StoreError::NotFound(thread_id.into()))
 }
 

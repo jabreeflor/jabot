@@ -11,7 +11,7 @@
 //! hovered, moving into the rail's full width peeks the list open as a
 //! flyout; the pin (`open`, localStorage, ⌘B) does not change.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { BotStrip } from "./BotStrip";
 import { FolderList } from "./FolderList";
@@ -20,6 +20,7 @@ import {
   BellIcon,
   BoardIcon,
   ClockIcon,
+  FilterIcon,
   GearIcon,
   PlusIcon,
   PullRequestIcon,
@@ -27,7 +28,23 @@ import {
   SidebarIcon,
 } from "./Icon";
 import type { MenuPosition } from "./ContextMenu";
-import type { Bot, FolderWithThreads, Selection, ThreadSummary } from "./types";
+import {
+  EMPTY_THREAD_FILTERS,
+  ThreadFilterBar,
+  activeFilterCount,
+  clearConflictingFilters,
+  computeFilterFacets,
+  hasActiveFilters,
+  matchesThreadFilters,
+  type ThreadFilterState,
+} from "./ThreadFilters";
+import type {
+  Bot,
+  FolderWithThreads,
+  HarnessCard,
+  Selection,
+  ThreadSummary,
+} from "./types";
 import { uiScale } from "./uiScale";
 
 /** Matches `--sidebar-w`. jsdom has no stylesheet, so the peek hit-region
@@ -63,6 +80,10 @@ function pointerInSidebarRegion(
 export function Sidebar({
   bots,
   folders,
+  unfolderedThreads = [],
+  archivedThreads = [],
+  harnesses = [],
+  lastCreatedThread = null,
   selection,
   inboxCount,
   actionRequiredCount = 0,
@@ -95,6 +116,15 @@ export function Sidebar({
 }: {
   bots: readonly Bot[];
   folders: readonly FolderWithThreads[];
+  /** Active/resurfaced threads that do not belong to any registered folder (JAB-017). */
+  unfolderedThreads?: readonly ThreadSummary[];
+  /** Archived threads across all folders & folderless sessions (JAB-018). */
+  archivedThreads?: readonly ThreadSummary[];
+  /** Harness catalog for filter labels and thread row icon badges (JAB-018, JAB-019). */
+  harnesses?: readonly HarnessCard[];
+  /** Most recently created thread; conflicting filters clear automatically so
+      a newly created session is never silently hidden (JAB-017, JAB-018). */
+  lastCreatedThread?: ThreadSummary | null;
   selection: Selection;
   inboxCount: number;
   /** Number of items needing direct human action (approvals, questions, failures). */
@@ -157,7 +187,111 @@ export function Sidebar({
   onToggle?: () => void;
 }) {
   const [query, setQuery] = useState("");
-  const visibleFolders = filterFolders(folders, query);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [filters, setFilters] =
+    useState<ThreadFilterState>(EMPTY_THREAD_FILTERS);
+  const filtersActive = hasActiveFilters(filters);
+  const filterBadgeCount = activeFilterCount(filters);
+  const lastHandledCreated = useRef<ThreadSummary | null>(null);
+  const filterToggleRef = useRef<HTMLButtonElement | null>(null);
+
+  // Never silently hide a newly created or restored thread behind stale
+  // filters or search (JAB-017, JAB-018): clear only the filters that conflict
+  // with it against the post-action unread state.
+  useEffect(() => {
+    if (!lastCreatedThread) return;
+    if (lastHandledCreated.current === lastCreatedThread) return;
+    lastHandledCreated.current = lastCreatedThread;
+    setFilters((current) =>
+      clearConflictingFilters(current, lastCreatedThread, unreadThreadIds),
+    );
+    setQuery((current) => {
+      const needle = current.trim().toLowerCase();
+      if (!needle) return current;
+      const folderName = lastCreatedThread.folderId
+        ? folders.find((f) => f.id === lastCreatedThread.folderId)?.name
+        : "No folder";
+      const matches =
+        lastCreatedThread.title.toLowerCase().includes(needle) ||
+        (folderName?.toLowerCase().includes(needle) ?? false);
+      return matches ? current : "";
+    });
+  }, [lastCreatedThread, unreadThreadIds, folders]);
+
+  const facets = useMemo(
+    () =>
+      computeFilterFacets({
+        folders,
+        unfolderedThreads,
+        archivedThreads,
+        filters,
+        unreadThreadIds,
+        bots,
+        harnesses,
+        query,
+      }),
+    [
+      folders,
+      unfolderedThreads,
+      archivedThreads,
+      filters,
+      unreadThreadIds,
+      bots,
+      harnesses,
+      query,
+    ],
+  );
+
+  const { visibleFolders, visibleUnfoldered } = useMemo(
+    () =>
+      buildVisibleThreadGroups({
+        folders,
+        unfolderedThreads,
+        archivedThreads,
+        filters,
+        unreadThreadIds,
+        query,
+      }),
+    [
+      folders,
+      unfolderedThreads,
+      archivedThreads,
+      filters,
+      unreadThreadIds,
+      query,
+    ],
+  );
+
+  const visibleThreadIds = useMemo(
+    () =>
+      new Set([
+        ...visibleFolders.flatMap((folder) => folder.threads.map((t) => t.id)),
+        ...visibleUnfoldered.map((thread) => thread.id),
+      ]),
+    [visibleFolders, visibleUnfoldered],
+  );
+  const knownThreadIds = useMemo(
+    () =>
+      new Set([
+        ...folders.flatMap((folder) => folder.threads.map((t) => t.id)),
+        ...unfolderedThreads.map((thread) => thread.id),
+        ...archivedThreads.map((thread) => thread.id),
+      ]),
+    [folders, unfolderedThreads, archivedThreads],
+  );
+  const selectedHiddenByFilter =
+    selection.view === "thread" &&
+    (filtersActive || query.trim().length > 0) &&
+    knownThreadIds.has(selection.threadId) &&
+    !visibleThreadIds.has(selection.threadId);
+
+  function resetAllFilters(restoreFocus = false) {
+    setFilters(EMPTY_THREAD_FILTERS);
+    setQuery("");
+    if (restoreFocus) {
+      filterToggleRef.current?.focus();
+    }
+  }
   const railRef = useRef<HTMLElement>(null);
   // After a hide click the pointer is still on the toggle. Peeking from
   // that, or from the leave/enter the layout shift synthesizes, would
@@ -385,7 +519,34 @@ export function Sidebar({
 
             {/* 3. Code / Sessions Section */}
             <div className="sidebar-section">
-              <div className="section-header">Code</div>
+              <div className="section-header section-header-code">
+                <span>Code</span>
+                <button
+                  ref={filterToggleRef}
+                  type="button"
+                  className={
+                    filtersActive || filtersOpen
+                      ? "filter-toggle-btn is-active"
+                      : "filter-toggle-btn"
+                  }
+                  aria-expanded={filtersOpen}
+                  aria-controls="thread-filter-bar"
+                  aria-label={
+                    filterBadgeCount > 0
+                      ? `Filters (${filterBadgeCount} active)`
+                      : "Filters"
+                  }
+                  onClick={() => setFiltersOpen((was) => !was)}
+                >
+                  <FilterIcon className="filter-toggle-ic" />
+                  <span>Filters</span>
+                  {filterBadgeCount > 0 && (
+                    <span className="filter-toggle-badge" aria-hidden="true">
+                      {filterBadgeCount}
+                    </span>
+                  )}
+                </button>
+              </div>
 
               <button
                 type="button"
@@ -399,8 +560,33 @@ export function Sidebar({
                 New chat
               </button>
 
+              <ThreadFilterBar
+                open={filtersOpen}
+                filters={filters}
+                facets={facets}
+                returnFocusRef={filterToggleRef}
+                onChange={setFilters}
+                onReset={() => resetAllFilters(false)}
+              />
+
+              {selectedHiddenByFilter && (
+                <div className="filter-hidden-banner" role="status">
+                  <span>Current thread hidden by active filters.</span>
+                  <button
+                    type="button"
+                    className="filter-hidden-show"
+                    onClick={() => resetAllFilters(true)}
+                  >
+                    Show all
+                  </button>
+                </div>
+              )}
+
               <FolderList
                 folders={visibleFolders}
+                unfolderedThreads={visibleUnfoldered}
+                harnesses={harnesses}
+                revealThread={lastCreatedThread}
                 selection={selection}
                 leavingThreadIds={leavingThreadIds}
                 unreadThreadIds={unreadThreadIds}
@@ -410,14 +596,43 @@ export function Sidebar({
                 onFolderSettings={onFolderSettings}
                 onThreadMenu={onThreadMenu}
               />
-              {query && visibleFolders.length === 0 && (
-                <div className="page-empty">No threads match “{query}”.</div>
-              )}
-              {!query && foldersEmpty && (
-                <div className="page-empty">
-                  No folders yet. Add one to start a code thread in it.
-                </div>
-              )}
+              {filtersActive &&
+                visibleFolders.length === 0 &&
+                visibleUnfoldered.length === 0 && (
+                  <div className="page-empty filter-empty">
+                    <span>
+                      {filters.archived &&
+                      !filters.unread &&
+                      !filters.harnessId &&
+                      !filters.botId &&
+                      !filters.projectId &&
+                      !query.trim()
+                        ? "No archived threads yet."
+                        : "No threads match the active filters."}
+                    </span>
+                    <button
+                      type="button"
+                      className="filter-empty-reset"
+                      onClick={() => resetAllFilters(true)}
+                    >
+                      Reset filters
+                    </button>
+                  </div>
+                )}
+              {!filtersActive &&
+                query &&
+                visibleFolders.length === 0 &&
+                visibleUnfoldered.length === 0 && (
+                  <div className="page-empty">No threads match “{query}”.</div>
+                )}
+              {!filtersActive &&
+                !query &&
+                foldersEmpty &&
+                unfolderedThreads.length === 0 && (
+                  <div className="page-empty">
+                    No folders yet. Add one to start a code thread in it.
+                  </div>
+                )}
             </div>
           </div>
         )}
@@ -463,26 +678,93 @@ export function Sidebar({
   );
 }
 
-/** A folder survives if it matches, or if any of its threads do. */
-function filterFolders(
-  folders: readonly FolderWithThreads[],
-  query: string,
-): FolderWithThreads[] {
+/** Build the visible folder groups & unfoldered list after applying search +
+    all five side-rail thread filters (JAB-017, JAB-018). */
+function buildVisibleThreadGroups({
+  folders,
+  unfolderedThreads,
+  archivedThreads,
+  filters,
+  unreadThreadIds,
+  query,
+}: {
+  folders: readonly FolderWithThreads[];
+  unfolderedThreads: readonly ThreadSummary[];
+  archivedThreads: readonly ThreadSummary[];
+  filters: ThreadFilterState;
+  unreadThreadIds?: ReadonlySet<string>;
+  query: string;
+}): {
+  visibleFolders: FolderWithThreads[];
+  visibleUnfoldered: ThreadSummary[];
+} {
   const needle = query.trim().toLowerCase();
-  if (!needle) return [...folders];
+  const filtering = hasActiveFilters(filters);
 
-  const matches: FolderWithThreads[] = [];
-  for (const folder of folders) {
-    if (folder.name.toLowerCase().includes(needle)) {
-      matches.push(folder);
-      continue;
+  if (filters.archived) {
+    const folderById = new Map(folders.map((folder) => [folder.id, folder]));
+    const grouped = new Map<string, ThreadSummary[]>();
+    const unfoldered: ThreadSummary[] = [];
+
+    for (const thread of archivedThreads) {
+      if (!matchesThreadFilters(thread, filters, unreadThreadIds)) continue;
+      const folder = thread.folderId ? folderById.get(thread.folderId) : null;
+      const folderMatches =
+        needle.length > 0 &&
+        (folder
+          ? folder.name.toLowerCase().includes(needle)
+          : "no folder".includes(needle));
+      if (
+        needle.length > 0 &&
+        !folderMatches &&
+        !thread.title.toLowerCase().includes(needle)
+      ) {
+        continue;
+      }
+      if (folder) {
+        const list = grouped.get(folder.id) ?? [];
+        list.push(thread);
+        grouped.set(folder.id, list);
+      } else {
+        unfoldered.push(thread);
+      }
     }
-    const threads = folder.threads.filter((thread) =>
-      thread.title.toLowerCase().includes(needle),
-    );
-    if (threads.length > 0) matches.push({ ...folder, threads });
+
+    const visibleFolders: FolderWithThreads[] = [];
+    for (const folder of folders) {
+      const threads = grouped.get(folder.id);
+      if (threads && threads.length > 0) {
+        visibleFolders.push({ ...folder, threads });
+      }
+    }
+    return { visibleFolders, visibleUnfoldered: unfoldered };
   }
-  return matches;
+
+  const visibleFolders: FolderWithThreads[] = [];
+  for (const folder of folders) {
+    const folderMatchesQuery =
+      needle.length > 0 && folder.name.toLowerCase().includes(needle);
+    const matchingThreads = folder.threads.filter((thread) => {
+      if (!matchesThreadFilters(thread, filters, unreadThreadIds)) return false;
+      if (!needle || folderMatchesQuery) return true;
+      return thread.title.toLowerCase().includes(needle);
+    });
+    if (matchingThreads.length > 0 || (!needle && !filtering)) {
+      visibleFolders.push({ ...folder, threads: matchingThreads });
+    } else if (!filtering && folderMatchesQuery) {
+      visibleFolders.push(folder);
+    }
+  }
+
+  const unfolderedMatchesQuery =
+    needle.length > 0 && "no folder".includes(needle);
+  const visibleUnfoldered = unfolderedThreads.filter((thread) => {
+    if (!matchesThreadFilters(thread, filters, unreadThreadIds)) return false;
+    if (!needle || unfolderedMatchesQuery) return true;
+    return thread.title.toLowerCase().includes(needle);
+  });
+
+  return { visibleFolders, visibleUnfoldered };
 }
 
 /**

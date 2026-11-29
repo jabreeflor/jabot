@@ -313,6 +313,13 @@ html[data-translucency="on"] .bot-proposal {
   height: 15px;
 }
 
+.harness-chip-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
 .harness-chip {
   display: flex;
   align-items: center;

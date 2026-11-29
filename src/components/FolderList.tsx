@@ -14,12 +14,24 @@
 //! having nothing to say about it — is stated in folder settings, not in the
 //! sidebar row (folders-and-auth.md).
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
-import { ChevronDownIcon, FolderIcon, SlidersIcon, PlusIcon } from "./Icon";
+import {
+  ChevronDownIcon,
+  CodeSessionIcon,
+  FolderIcon,
+  PlusIcon,
+  SlidersIcon,
+} from "./Icon";
 import { Sparkle } from "./Sparkle";
 import { threadStatus } from "./status";
-import type { FolderWithThreads, Selection, ThreadSummary } from "./types";
+import { ThreadHarnessBadges, threadHarnesses } from "./ThreadHarnesses";
+import type {
+  FolderWithThreads,
+  HarnessCard,
+  Selection,
+  ThreadSummary,
+} from "./types";
 import {
   anchorFor,
   isMenuKey,
@@ -27,8 +39,13 @@ import {
   type MenuPosition,
 } from "./ContextMenu";
 
+const UNFOLDERED_GROUP_ID = "__unfoldered__";
+
 export function FolderList({
   folders,
+  unfolderedThreads = [],
+  harnesses = [],
+  revealThread = null,
   selection,
   leavingThreadIds = [],
   unreadThreadIds,
@@ -39,6 +56,13 @@ export function FolderList({
   onThreadMenu,
 }: {
   folders: readonly FolderWithThreads[];
+  /** Active/resurfaced or filtered threads that do not belong to a registered folder (JAB-017). */
+  unfolderedThreads?: readonly ThreadSummary[];
+  /** Harness catalog for thread badge labels & accents (JAB-019). */
+  harnesses?: readonly HarnessCard[];
+  /** Newly created, branched, or restored thread whose destination group must
+      expand automatically if currently collapsed (JAB-017). */
+  revealThread?: ThreadSummary | null;
   selection: Selection;
   /** Rows on their way out — animated, then dropped by the caller. */
   leavingThreadIds?: readonly string[];
@@ -47,7 +71,7 @@ export function FolderList({
   /** The row whose menu is open, held highlighted so the target is visible. */
   menuThreadId?: string | null;
   onSelectThread: (threadId: string) => void;
-  onNewThread: (folderId: string) => void;
+  onNewThread: (folderId: string | null) => void;
   /** Open this folder's settings (#16). Absent before a host has answered:
       there is nothing to edit about a fixture. */
   onFolderSettings?: (folderId: string) => void;
@@ -60,11 +84,80 @@ export function FolderList({
   ) => void;
 }) {
   const [collapsed, setCollapsed] = useState<readonly string[]>([]);
+  const lastRevealed = useRef<ThreadSummary | null>(null);
+
+  // Expanding the destination group on create, branch, or restore guarantees
+  // the newly visible row is never hidden behind a collapsed No folder or
+  // registered folder header (JAB-017).
+  useEffect(() => {
+    if (!revealThread || lastRevealed.current === revealThread) return;
+    lastRevealed.current = revealThread;
+    const groupId = revealThread.folderId ?? UNFOLDERED_GROUP_ID;
+    setCollapsed((current) =>
+      current.includes(groupId)
+        ? current.filter((id) => id !== groupId)
+        : current,
+    );
+  }, [revealThread]);
   const selectedThreadId =
     selection.view === "thread" ? selection.threadId : null;
+  const unfolderedOpen = !collapsed.includes(UNFOLDERED_GROUP_ID);
 
   return (
     <>
+      {unfolderedThreads.length > 0 && (
+        <div
+          className="folder folder-unfoldered"
+          data-unfoldered="true"
+          key={UNFOLDERED_GROUP_ID}
+        >
+          <div className="folder-head">
+            <button
+              type="button"
+              className="folder-toggle"
+              aria-expanded={unfolderedOpen}
+              title="Threads without a registered folder"
+              onClick={() =>
+                setCollapsed((current) =>
+                  unfolderedOpen
+                    ? [...current, UNFOLDERED_GROUP_ID]
+                    : current.filter((id) => id !== UNFOLDERED_GROUP_ID),
+                )
+              }
+            >
+              <ChevronDownIcon className="chev" />
+              <CodeSessionIcon />
+              <span className="name">No folder</span>
+              {!unfolderedOpen && (
+                <span className="count">{unfolderedThreads.length}</span>
+              )}
+            </button>
+            <button
+              type="button"
+              className="folder-add"
+              title="New thread without a folder"
+              aria-label="New thread without a folder"
+              onClick={() => onNewThread(null)}
+            >
+              <PlusIcon />
+            </button>
+          </div>
+          {unfolderedOpen &&
+            unfolderedThreads.map((thread) => (
+              <ThreadRow
+                key={thread.id}
+                thread={thread}
+                harnesses={harnesses}
+                selected={selectedThreadId === thread.id}
+                leaving={leavingThreadIds.includes(thread.id)}
+                unread={unreadThreadIds?.has(thread.id) ?? false}
+                menuOpen={menuThreadId === thread.id}
+                onSelect={onSelectThread}
+                onMenu={onThreadMenu}
+              />
+            ))}
+        </div>
+      )}
       {folders.map((folder) => {
         const open = !collapsed.includes(folder.id);
         return (
@@ -123,6 +216,7 @@ export function FolderList({
                 <ThreadRow
                   key={thread.id}
                   thread={thread}
+                  harnesses={harnesses}
                   selected={selectedThreadId === thread.id}
                   leaving={leavingThreadIds.includes(thread.id)}
                   unread={unreadThreadIds?.has(thread.id) ?? false}
@@ -140,6 +234,7 @@ export function FolderList({
 
 function ThreadRow({
   thread,
+  harnesses,
   selected,
   leaving,
   unread,
@@ -148,6 +243,7 @@ function ThreadRow({
   onMenu,
 }: {
   thread: ThreadSummary;
+  harnesses: readonly HarnessCard[];
   selected: boolean;
   leaving: boolean;
   unread: boolean;
@@ -162,10 +258,13 @@ function ThreadRow({
   ) => void;
 }) {
   const status = threadStatus(thread);
+  const participating = threadHarnesses(thread);
+  const archived = thread.state === "archived";
   const className = [
     "thread-row",
     leaving ? "leaving" : "",
     unread ? "unread" : "",
+    archived ? "is-archived" : "",
   ]
     .filter(Boolean)
     .join(" ");
@@ -179,6 +278,7 @@ function ThreadRow({
       aria-expanded={menuOpen}
       data-menu-open={menuOpen || undefined}
       data-thread-id={thread.id}
+      data-state={thread.state}
       onClick={() => onSelect(thread.id)}
       onContextMenu={(event) => {
         event.preventDefault();
@@ -192,6 +292,7 @@ function ThreadRow({
     >
       <Sparkle tone={status.tone} title={status.label} seed={thread.id} />
       <span className="title">{thread.title}</span>
+      <ThreadHarnessBadges harnessIds={participating} harnesses={harnesses} />
       {unread && <span className="unread-dot" aria-hidden="true" />}
     </button>
   );

@@ -200,6 +200,11 @@ impl HostSession {
         let thread = self
             .open_standing_thread(&target)
             .map_err(|err| format!("could not open {}'s thread: {err}", target.name))?;
+        if let Some(from_harness) = self.thread_harness(from_thread) {
+            if let Some(store) = self.store.as_ref() {
+                let _ = store.record_thread_harness(&thread.thread_id, &from_harness);
+            }
+        }
 
         let handoff = self.record_handoff(NewHandoff {
             kind: KIND_HANDOFF.to_string(),
@@ -212,6 +217,12 @@ impl HostSession {
             dispatched: false,
             detail: None,
         })?;
+        self.notify_thread_changed(
+            &thread.thread_id,
+            "handoff",
+            thread.folder_id.as_deref(),
+            thread.bot_id.as_deref(),
+        );
 
         let (dispatched, detail) = self.deliver(
             &thread.thread_id,
@@ -275,6 +286,7 @@ impl HostSession {
                 use_checkout: Some(false),
                 base_ref,
                 model: None,
+                harnesses: self.thread_harness(from_thread).map(|h| vec![h]),
             })
             .map_err(|err| format!("could not start a session in {}: {err}", folder.name))?;
 
@@ -289,6 +301,12 @@ impl HostSession {
             dispatched: false,
             detail: None,
         })?;
+        self.notify_thread_changed(
+            &thread.thread_id,
+            "handoff",
+            Some(&folder.id),
+            thread.bot_id.as_deref(),
+        );
 
         let (dispatched, detail) = self.deliver(&thread.thread_id, &task);
         self.settle_handoff(&handoff.id, dispatched, detail.as_deref());
@@ -1251,6 +1269,75 @@ mod tests {
         );
         assert!(long.chars().count() <= 61, "{long}");
         assert!(long.ends_with('…'), "{long}");
+    }
+
+    #[test]
+    fn chief_spawn_and_handoff_emit_thread_changed_notifications() {
+        let (mut session, dir) = host();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        testing::init_repo(&repo, None);
+        ok(
+            &mut session,
+            crate::host::protocol::FOLDER_REGISTER,
+            json!({ "path": repo.display().to_string(), "name": "demo" }),
+        );
+        chief_at_work(&mut session);
+        // Drain setup notifications so only Chief's actions are asserted below.
+        let _ = session.take_outbound();
+
+        // 1. spawn_code_session emits thread/changed for the newly opened code thread.
+        let spawned = call(
+            &mut session,
+            "spawn_code_session",
+            json!({ "folder": "demo", "task": "Add live rail refresh" }),
+        )
+        .expect("spawn_code_session");
+        let code_thread_id = spawned["threadId"].as_str().unwrap().to_string();
+        let spawn_notes: Vec<_> = session
+            .take_outbound()
+            .into_iter()
+            .filter(|n| n.method == crate::host::protocol::THREAD_CHANGED)
+            .collect();
+        assert!(
+            spawn_notes.iter().any(|n| {
+                n.params.as_ref().and_then(|p| p["threadId"].as_str())
+                    == Some(code_thread_id.as_str())
+                    && n.params.as_ref().and_then(|p| p["kind"].as_str()) == Some("opened")
+            }),
+            "expected thread/changed(opened) for spawned code session: {spawn_notes:?}"
+        );
+        assert!(
+            spawn_notes.iter().any(|n| {
+                n.params.as_ref().and_then(|p| p["threadId"].as_str())
+                    == Some(code_thread_id.as_str())
+                    && n.params.as_ref().and_then(|p| p["kind"].as_str()) == Some("handoff")
+            }),
+            "expected thread/changed(handoff) for spawned code session: {spawn_notes:?}"
+        );
+
+        // 2. handoff_to_bot emits thread/changed(handoff) for the target standing thread.
+        let handed = call(
+            &mut session,
+            "handoff_to_bot",
+            json!({ "bot": "Bot Recruiter", "task": "Draft a QA helper" }),
+        )
+        .expect("handoff_to_bot");
+        let bot_thread_id = handed["threadId"].as_str().unwrap().to_string();
+        let handoff_notes: Vec<_> = session
+            .take_outbound()
+            .into_iter()
+            .filter(|n| n.method == crate::host::protocol::THREAD_CHANGED)
+            .collect();
+        assert!(
+            handoff_notes.iter().any(|n| {
+                n.params.as_ref().and_then(|p| p["threadId"].as_str())
+                    == Some(bot_thread_id.as_str())
+                    && n.params.as_ref().and_then(|p| p["kind"].as_str()) == Some("handoff")
+                    && n.params.as_ref().and_then(|p| p["botId"].as_str()) == Some("bot-recruiter")
+            }),
+            "expected thread/changed(handoff) for bot handoff: {handoff_notes:?}"
+        );
     }
 }
 

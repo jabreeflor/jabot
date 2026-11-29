@@ -347,7 +347,9 @@ describe("useFolders rename and dropThread", () => {
 
   it("drops one thread at once, ahead of the re-list", async () => {
     const { result } = await loaded();
-    act(() => result.current.dropThread("t1"));
+    act(() => {
+      result.current.dropThread("t1");
+    });
     expect(titles(result.current.folders)).toEqual(["Second"]);
   });
 
@@ -357,7 +359,9 @@ describe("useFolders rename and dropThread", () => {
       "No host connection.",
     );
     // Dropping from a list that has not loaded is harmless.
-    act(() => result.current.dropThread("t1"));
+    act(() => {
+      result.current.dropThread("t1");
+    });
     expect(result.current.folders).toBeNull();
   });
 });
