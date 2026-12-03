@@ -271,8 +271,8 @@ impl HostSession {
                     None,
                 )?;
                 if !rejected_model
-                    && !advertised_models(&created.1)
-                        .is_some_and(|ids| !ids.iter().any(|id| id == rejected))
+                    && advertised_models(&created.1)
+                        .is_none_or(|ids| ids.iter().any(|id| id == rejected))
                 {
                     return Err(err);
                 }
