@@ -115,13 +115,13 @@
     "Tiempos Text", "Iowan Old Style", "Charter", ui-serif, Georgia,
     "Times New Roman", serif;
   /* Small labels: sentence case at the meta step, never tracked caps. */
-  --fs-caps: 12px;
-  --fs-meta: 12.5px;
-  --fs-body: 13.5px;
-  --fs-ui: 14px;
-  --fs-chat: 14.5px;
-  --fs-title: 15px;
-  --fs-h1: 22px;
+  --fs-caps: 11.5px;
+  --fs-meta: 12px;
+  --fs-body: 13px;
+  --fs-ui: 13.5px;
+  --fs-chat: 14px;
+  --fs-title: 14.5px;
+  --fs-h1: 20px;
   --lh-ui: 1.45;
   --lh-chat: 1.5;
   --lh-mono: 1.7;
@@ -136,24 +136,18 @@
   --sp-6: 24px;
 
   /* frame */
-  --sidebar-w: 310px;
-  --thread-max: 760px;
-  --page-max: 680px;
+  --sidebar-w: 256px;
+  --thread-max: 740px;
+  --page-max: 740px;
   --titlebar-h: 28px;
   --traffic-lights-w: 78px;
   /* Collapsed rail matches the lights strip on overlay; decorated chrome
      overrides this to a toggle-wide column so Windows does not reserve
      78px for buttons the OS already drew (#282). */
   --collapsed-rail-w: var(--traffic-lights-w);
-
-  /* GUI scale. The whole UI (type, icons, padding, hit areas) renders at
-     this fraction of its designed size; 1 is the original. `html` carries
-     the zoom, so portals and fixed layers scale with everything else. */
-  --ui-scale: 0.667;
-  /* The traffic lights are drawn by macOS at a fixed size, so the strips
-     that dodge them divide the scale back out to stay true to the OS. */
-  --titlebar-inset: calc(var(--titlebar-h) / var(--ui-scale));
-  --lights-inset: calc(var(--traffic-lights-w) / var(--ui-scale));
+  /* Strips that clear the native macOS overlay traffic lights. */
+  --titlebar-inset: var(--titlebar-h);
+  --lights-inset: var(--traffic-lights-w);
 
   /* radii */
   --r-sm: 8px;
@@ -268,7 +262,6 @@ body,
 
 html {
   background: transparent;
-  zoom: var(--ui-scale);
 }
 
 /*

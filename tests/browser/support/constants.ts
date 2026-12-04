@@ -53,12 +53,8 @@ export const SCREENSHOT_STYLE = `
     transition-duration: 0s !important;
   }
   /* Relative clocks ("in 9 hours", "2 days ago") change with the wall clock.
-     Paint them as solid magenta blocks here rather than with Playwright's
-     \`mask\` option: the app zooms <html> by --ui-scale, and Playwright
-     places mask boxes in unzoomed coordinates, so they landed beside the
-     text and left it visible (#311). Both slots also get a fixed width, so
-     "in 9 hours" vs "in 10 hours" or "now" vs "2m" does not resize the
-     block. */
+     Paint them as solid magenta blocks with a fixed width so "in 9 hours" vs
+     "in 10 hours" or "now" vs "2m" does not shift layout or flake screenshots. */
   .when,
   .sched-next {
     color: transparent !important;

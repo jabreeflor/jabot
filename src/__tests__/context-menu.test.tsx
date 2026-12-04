@@ -27,43 +27,35 @@ const SIZE = { width: 100, height: 50 };
 
 describe("placeMenu", () => {
   it("opens at the pointer when it fits", () => {
-    expect(placeMenu({ x: 100, y: 120 }, SIZE, VIEWPORT, 1)).toEqual({
+    expect(placeMenu({ x: 100, y: 120 }, SIZE, VIEWPORT)).toEqual({
       left: 100,
       top: 120,
     });
   });
 
   it("clamps to the right and left edges", () => {
-    expect(placeMenu({ x: 790, y: 10 }, SIZE, VIEWPORT, 1).left).toBe(692);
-    expect(placeMenu({ x: 0, y: 10 }, SIZE, VIEWPORT, 1).left).toBe(8);
+    expect(placeMenu({ x: 790, y: 10 }, SIZE, VIEWPORT).left).toBe(692);
+    expect(placeMenu({ x: 0, y: 10 }, SIZE, VIEWPORT).left).toBe(8);
   });
 
   it("keeps the edge margin when the menu is wider than the window", () => {
     const wide = { width: 900, height: 50 };
-    expect(placeMenu({ x: 300, y: 10 }, wide, VIEWPORT, 1).left).toBe(8);
+    expect(placeMenu({ x: 300, y: 10 }, wide, VIEWPORT).left).toBe(8);
   });
 
   it("flips above the pointer when there is no room below", () => {
-    expect(placeMenu({ x: 10, y: 580 }, SIZE, VIEWPORT, 1).top).toBe(530);
+    expect(placeMenu({ x: 10, y: 580 }, SIZE, VIEWPORT).top).toBe(530);
   });
 
   it("pins to the bottom edge when it fits neither below nor above", () => {
     const tall = { width: 100, height: 150 };
     const short = { width: 800, height: 200 };
     // Not enough room above the pointer, so sit against the bottom margin.
-    expect(placeMenu({ x: 10, y: 100 }, tall, short, 1).top).toBe(42);
+    expect(placeMenu({ x: 10, y: 100 }, tall, short).top).toBe(42);
     // Taller than the window: the top margin wins.
     expect(
-      placeMenu({ x: 10, y: 50 }, { width: 100, height: 190 }, short, 1).top,
+      placeMenu({ x: 10, y: 50 }, { width: 100, height: 190 }, short).top,
     ).toBe(8);
-  });
-
-  it("converts screen pixels to zoomed CSS pixels by the UI scale", () => {
-    // 2x zoom: the menu is 200 screen px wide, and styles are halved.
-    expect(placeMenu({ x: 100, y: 100 }, SIZE, VIEWPORT, 2)).toEqual({
-      left: 50,
-      top: 50,
-    });
   });
 });
 

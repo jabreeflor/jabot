@@ -11,9 +11,7 @@
 //! Placement is measured, not guessed. The old menu clamped against a
 //! hard-coded 195×190 box, which was wrong the moment an item was added; this
 //! reads the menu's real size after layout and keeps it inside the viewport,
-//! flipping above the pointer when there is no room below. `html` is zoomed
-//! by `--ui-scale`, so the pointer is in screen pixels and the style is in
-//! zoomed ones — `uiScale()` converts between them.
+//! flipping above the pointer when there is no room below.
 
 import {
   useEffect,
@@ -23,8 +21,6 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
-
-import { uiScale } from "./uiScale";
 
 export interface MenuPosition {
   x: number;
@@ -65,22 +61,19 @@ export function placeMenu(
   position: MenuPosition,
   size: { width: number; height: number },
   viewport: { width: number; height: number },
-  scale: number,
 ): { left: number; top: number } {
-  const width = size.width * scale;
-  const height = size.height * scale;
-  const maxX = Math.max(EDGE, viewport.width - width - EDGE);
+  const maxX = Math.max(EDGE, viewport.width - size.width - EDGE);
   const x = Math.min(Math.max(position.x, EDGE), maxX);
   // Below the pointer when it fits; above it when it does not and there is
   // room up there; otherwise pinned to the bottom edge.
   let y = position.y;
-  if (y + height > viewport.height - EDGE) {
+  if (y + size.height > viewport.height - EDGE) {
     y =
-      position.y - height >= EDGE
-        ? position.y - height
-        : Math.max(EDGE, viewport.height - height - EDGE);
+      position.y - size.height >= EDGE
+        ? position.y - size.height
+        : Math.max(EDGE, viewport.height - size.height - EDGE);
   }
-  return { left: x / scale, top: y / scale };
+  return { left: x, top: y };
 }
 
 /** The point a keyboard-opened menu anchors to: just under the row's start. */
@@ -136,10 +129,10 @@ export function ContextMenu({
   returnFocus?: HTMLElement | null;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
-  const [placed, setPlaced] = useState<{ left: number; top: number }>(() => {
-    const scale = uiScale();
-    return { left: position.x / scale, top: position.y / scale };
-  });
+  const [placed, setPlaced] = useState<{ left: number; top: number }>(() => ({
+    left: position.x,
+    top: position.y,
+  }));
 
   const items = entries.filter(isItem);
   const enabled = items.filter((item) => !item.disabled);
@@ -153,7 +146,6 @@ export function ContextMenu({
         position,
         { width: menu.offsetWidth, height: menu.offsetHeight },
         { width: window.innerWidth, height: window.innerHeight },
-        uiScale(),
       ),
     );
   }, [position]);

@@ -12,7 +12,7 @@
 
 .board-header {
   flex: none;
-  padding: 20px var(--sp-6) var(--sp-4);
+  padding: 16px var(--sp-5) var(--sp-4);
   border-bottom: 1px solid var(--edge);
 }
 
@@ -168,15 +168,15 @@
   min-height: 0;
   overflow-x: auto;
   overflow-y: hidden;
-  padding: var(--sp-5) var(--sp-6) var(--sp-6);
+  padding: var(--sp-4) var(--sp-5) var(--sp-5);
 }
 
 .board-columns {
   display: grid;
-  grid-template-columns: repeat(5, minmax(248px, 1fr));
-  gap: var(--sp-4);
+  grid-template-columns: repeat(5, minmax(160px, 1fr));
+  gap: 10px;
   height: 100%;
-  min-width: 1280px;
+  min-width: 840px;
 }
 
 .board-col {

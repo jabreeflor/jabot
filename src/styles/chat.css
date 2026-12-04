@@ -872,7 +872,7 @@ button.react-badge:focus-visible {
 }
 
 .composer {
-  padding: 14px var(--sp-6) 20px;
+  padding: 12px var(--sp-6) 16px;
 }
 
 .composer-chrome {
@@ -906,7 +906,7 @@ button.react-badge:focus-visible {
   border: 0;
   outline: 0;
   border-radius: var(--r-pill);
-  padding: 11px 18px;
+  padding: 9px 16px;
   font-size: var(--fs-chat);
   color: var(--ink);
 }
@@ -924,14 +924,14 @@ button.react-badge:focus-visible {
 }
 
 .round-btn {
-  width: 36px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
   flex: none;
   border-radius: 50%;
   background: var(--raise);
   border: 0;
   color: var(--dim);
-  font-size: 18px;
+  font-size: 17px;
   cursor: pointer;
   display: grid;
   place-items: center;
@@ -1233,14 +1233,14 @@ button.react-badge:focus-visible {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 14px;
-  margin: 0 0 26px;
-  min-height: 48px;
+  gap: 12px;
+  margin: 0 0 22px;
+  min-height: 40px;
 }
 
 .newchat-greeting h1 {
   font-family: var(--font-serif);
-  font-size: 34px;
+  font-size: 28px;
   font-weight: 400;
   line-height: 1.2;
   letter-spacing: -0.01em;
@@ -1250,15 +1250,15 @@ button.react-badge:focus-visible {
 }
 
 .newchat-greeting[data-playful="false"] h1 {
-  font-size: 30px;
+  font-size: 25px;
 }
 
 .newchat-spark {
   display: grid;
   place-items: center;
   flex: none;
-  width: 34px;
-  height: 34px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border: 0;
   border-radius: 50%;
@@ -1267,8 +1267,8 @@ button.react-badge:focus-visible {
 }
 
 .newchat-spark svg {
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   transition: transform 0.5s var(--ease-flap);
 }
 
